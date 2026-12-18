@@ -1,1 +1,14 @@
-<Solution />
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Ghost.Proxy.Certificates/Ghost.Proxy.Certificates.csproj" />
+    <Project Path="src/Ghost.Proxy.Core/Ghost.Proxy.Core.csproj" />
+    <Project Path="src/Ghost.Proxy.Dns/Ghost.Proxy.Dns.csproj" />
+    <Project Path="src/Ghost.Proxy.Functions/Ghost.Proxy.Functions.csproj" />
+    <Project Path="src/Ghost.Proxy/Ghost.Proxy.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Ghost.Proxy.Certificates.Tests/Ghost.Proxy.Certificates.Tests.csproj" />
+    <Project Path="tests/Ghost.Proxy.Core.Tests/Ghost.Proxy.Core.Tests.csproj" />
+    <Project Path="tests/Ghost.Proxy.Dns.Tests/Ghost.Proxy.Dns.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,150 @@
+using System.Linq.Expressions;
+using Ghost.Proxy.Certificates.Storage;
+using Ghost.Proxy.Core.Certificates;
+using Ghost.Proxy.Core.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Ghost.Proxy.Certificates;
+
+public sealed class CertificateService
+{
+    private const int MaxErrorLength = 4000;
+
+    private readonly IDbContextFactory<GhostProxyDbContext> _contextFactory;
+    private readonly ICertificateStore _store;
+    private readonly CertificateOptions _options;
+
+    public CertificateService(
+        IDbContextFactory<GhostProxyDbContext> contextFactory,
+        ICertificateStore store,
+        IOptions<CertificateOptions> options)
+    {
+        _contextFactory = contextFactory;
+        _store = store;
+        _options = options.Value;
+    }
+
+    public async Task<IReadOnlyList<ManagedCertificate>> GetAllAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.ManagedCertificates
+            .AsNoTracking()
+            .OrderBy(c => c.Hostname)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<ManagedCertificate?> GetAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.ManagedCertificates.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
+    }
+
+    public async Task<ManagedCertificate> RequestAsync(string hostname, CancellationToken cancellationToken = default)
+    {
+        if (!HostnameValidator.IsValid(hostname))
+            throw new ArgumentException($"'{hostname}' is not a valid hostname.", nameof(hostname));
+
+        var normalized = HostnameValidator.Normalize(hostname);
+
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var existing = await db.ManagedCertificates.FirstOrDefaultAsync(c => c.Hostname == normalized, cancellationToken);
+        if (existing is not null)
+        {
+            if (existing.Status is CertificateStatus.Pending or CertificateStatus.Renewing)
+                return existing;
+
+            existing.Status = CertificateStatus.Pending;
+            existing.LastError = null;
+            existing.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(cancellationToken);
+            return existing;
+        }
+
+        var certificate = new ManagedCertificate { Hostname = normalized };
+        db.ManagedCertificates.Add(certificate);
+        await db.SaveChangesAsync(cancellationToken);
+        return certificate;
+    }
+
+    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        var certificate = await db.ManagedCertificates.FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
+        if (certificate is null)
+            return false;
+
+        db.ManagedCertificates.Remove(certificate);
+        await db.SaveChangesAsync(cancellationToken);
+        await _store.DeleteAsync(certificate.Hostname, cancellationToken);
+        return true;
+    }
+
+    public async Task<IReadOnlyList<ManagedCertificate>> GetDueAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.ManagedCertificates
+            .AsNoTracking()
+            .Where(BuildDuePredicate())
+            .OrderBy(c => c.UpdatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<bool> TryMarkRenewingAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var affected = await db.ManagedCertificates
+            .Where(c => c.Id == id)
+            .Where(BuildDuePredicate())
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(c => c.Status, CertificateStatus.Renewing)
+                .SetProperty(c => c.UpdatedAt, now), cancellationToken);
+
+        return affected > 0;
+    }
+
+    public async Task MarkIssuedAsync(Guid id, DateTime expiresAt, string serialNumber, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await db.ManagedCertificates
+            .Where(c => c.Id == id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(c => c.Status, CertificateStatus.Issued)
+                .SetProperty(c => c.IssuedAt, now)
+                .SetProperty(c => c.ExpiresAt, expiresAt)
+                .SetProperty(c => c.SerialNumber, serialNumber)
+                .SetProperty(c => c.LastError, (string?)null)
+                .SetProperty(c => c.UpdatedAt, now), cancellationToken);
+    }
+
+    public async Task MarkFailedAsync(Guid id, string error, CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var truncated = error.Length > MaxErrorLength ? error[..MaxErrorLength] : error;
+
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await db.ManagedCertificates
+            .Where(c => c.Id == id)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(c => c.Status, CertificateStatus.Failed)
+                .SetProperty(c => c.LastError, truncated)
+                .SetProperty(c => c.UpdatedAt, now), cancellationToken);
+    }
+
+    private Expression<Func<ManagedCertificate, bool>> BuildDuePredicate()
+    {
+        var now = DateTime.UtcNow;
+        var renewalThreshold = now.AddDays(Math.Max(0, _options.RenewalThresholdDays));
+        var staleRenewingBefore = now.AddMinutes(-(Math.Max(1, _options.ValidationTimeoutMinutes) + 5));
+
+        return c => c.Status == CertificateStatus.Pending
+            || (c.Status == CertificateStatus.Issued && c.ExpiresAt != null && c.ExpiresAt <= renewalThreshold)
+            || (c.Status == CertificateStatus.Renewing && c.UpdatedAt < staleRenewingBefore);
+    }
+}

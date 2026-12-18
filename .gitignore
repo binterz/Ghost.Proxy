@@ -5,3 +5,15 @@ riderModule.iml
 /_ReSharper.Caches/
 opencode.json
 .idea/**
+
+# Runtime SQLite database (created on first run)
+*.db
+*.db-shm
+*.db-wal
+
+# Azure Functions local secrets (keep local.settings.sample.json)
+local.settings.json
+
+# Certificate material (ACME account keys, issued PFX stores)
+certs/
+*.pfx

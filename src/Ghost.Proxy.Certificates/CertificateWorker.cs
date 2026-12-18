@@ -1,0 +1,100 @@
+using Ghost.Proxy.Certificates.Issuance;
+using Ghost.Proxy.Certificates.ServiceBus;
+using Ghost.Proxy.Certificates.Storage;
+using Ghost.Proxy.Core.Certificates;
+using Microsoft.Extensions.Logging;
+
+namespace Ghost.Proxy.Certificates;
+
+public sealed class CertificateWorker
+{
+    private readonly CertificateService _service;
+    private readonly ICertificateIssuer _issuer;
+    private readonly ICertificateStore _store;
+    private readonly ILogger<CertificateWorker> _logger;
+
+    public CertificateWorker(
+        CertificateService service,
+        ICertificateIssuer issuer,
+        ICertificateStore store,
+        ILogger<CertificateWorker> logger)
+    {
+        _service = service;
+        _issuer = issuer;
+        _store = store;
+        _logger = logger;
+    }
+
+    public async Task ReconcileAsync(CancellationToken cancellationToken)
+    {
+        var due = await _service.GetDueAsync(cancellationToken);
+        if (due.Count == 0)
+            return;
+
+        _logger.LogInformation("Certificate reconciliation found {Count} certificate(s) to process.", due.Count);
+
+        foreach (var certificate in due)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await ProcessAsync(certificate, cancellationToken);
+        }
+    }
+
+    public async Task ProcessWorkItemAsync(CertificateWorkItem workItem, CancellationToken cancellationToken)
+    {
+        switch (workItem.Action)
+        {
+            case CertificateWorkActions.Reconcile:
+                await ReconcileAsync(cancellationToken);
+                break;
+
+            case CertificateWorkActions.Issue:
+                if (workItem.CertificateId is not { } id)
+                {
+                    _logger.LogWarning("Certificate work item '{Action}' is missing a certificate id.", workItem.Action);
+                    break;
+                }
+
+                var certificate = await _service.GetAsync(id, cancellationToken);
+                if (certificate is null)
+                {
+                    _logger.LogWarning("Certificate work item references unknown certificate '{CertificateId}'.", id);
+                    break;
+                }
+
+                await ProcessAsync(certificate, cancellationToken);
+                break;
+
+            default:
+                _logger.LogWarning("Unknown certificate work action '{Action}'.", workItem.Action);
+                break;
+        }
+    }
+
+    private async Task ProcessAsync(ManagedCertificate certificate, CancellationToken cancellationToken)
+    {
+        if (!await _service.TryMarkRenewingAsync(certificate.Id, cancellationToken))
+            return;
+
+        try
+        {
+            var result = await _issuer.IssueAsync(certificate.Hostname, cancellationToken);
+            await _store.SaveAsync(certificate.Hostname, result.Pfx, cancellationToken);
+            await _service.MarkIssuedAsync(certificate.Id, result.ExpiresAt, result.SerialNumber, cancellationToken);
+
+            _logger.LogInformation(
+                "Issued certificate for '{Hostname}' (expires {ExpiresAt:o}).",
+                certificate.Hostname,
+                result.ExpiresAt);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Certificate issuance failed for '{Hostname}'.", certificate.Hostname);
+            await _service.MarkFailedAsync(certificate.Id, ex.Message, cancellationToken);
+        }
+    }
+}

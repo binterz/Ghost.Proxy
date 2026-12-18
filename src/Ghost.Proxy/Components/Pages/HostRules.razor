@@ -1,0 +1,183 @@
+@page "/"
+@rendermode InteractiveServer
+@inject HostRuleService Service
+
+<PageTitle>Host rules &middot; Ghost.Proxy</PageTitle>
+
+<h1>Host rules</h1>
+
+@if (errorMessage is not null)
+{
+    <p class="error" role="alert">@errorMessage</p>
+}
+
+@if (rules is null)
+{
+    <p class="muted">Loading rules&hellip;</p>
+}
+else if (rules.Count == 0)
+{
+    <p class="muted">No host rules configured yet. Add one below.</p>
+}
+else
+{
+    <table class="rules-table">
+        <thead>
+            <tr>
+                <th>Hostname</th>
+                <th>Path prefix</th>
+                <th>Target</th>
+                <th>Status</th>
+                <th class="actions-col">Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var rule in rules)
+            {
+                <tr>
+                    <td>@rule.Hostname</td>
+                    <td>@(string.IsNullOrWhiteSpace(rule.PathPrefix) ? "&mdash;" : rule.PathPrefix)</td>
+                    <td><code>@rule.TargetAddress</code></td>
+                    <td>
+                        @if (rule.Enabled)
+                        {
+                            <span class="badge on">enabled</span>
+                        }
+                        else
+                        {
+                            <span class="badge off">disabled</span>
+                        }
+                    </td>
+                    <td class="actions-col">
+                        <button type="button" class="small" disabled="@isBusy" @onclick="() => ToggleAsync(rule)">
+                            @(rule.Enabled ? "Disable" : "Enable")
+                        </button>
+                        <button type="button" class="small danger" disabled="@isBusy" @onclick="() => DeleteAsync(rule)">
+                            Delete
+                        </button>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<h2>Add a rule</h2>
+<div class="add-form">
+    <div class="field">
+        <label for="new-hostname">Hostname</label>
+        <input id="new-hostname" @bind:event="oninput" @bind="newHostname" placeholder="example.com" />
+    </div>
+    <div class="field">
+        <label for="new-path">Path prefix <span class="muted">(optional)</span></label>
+        <input id="new-path" @bind:event="oninput" @bind="newPathPrefix" placeholder="/api" />
+    </div>
+    <div class="field">
+        <label for="new-target">Target address</label>
+        <input id="new-target" @bind:event="oninput" @bind="newTarget" placeholder="http://127.0.0.1:5000" />
+    </div>
+    <button type="button" disabled="@isBusy" @onclick="AddAsync">Add rule</button>
+</div>
+
+@code {
+    private IReadOnlyList<HostRule>? rules;
+    private string? errorMessage;
+    private bool isBusy;
+
+    private string newHostname = string.Empty;
+    private string newPathPrefix = string.Empty;
+    private string newTarget = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        errorMessage = null;
+        try
+        {
+            rules = await Service.ListAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to load rules: {ex.Message}";
+        }
+    }
+
+    private async Task AddAsync()
+    {
+        if (string.IsNullOrWhiteSpace(newHostname) || string.IsNullOrWhiteSpace(newTarget))
+        {
+            errorMessage = "Hostname and target address are required.";
+            return;
+        }
+
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            var rule = new HostRule
+            {
+                Hostname = newHostname.Trim(),
+                PathPrefix = string.IsNullOrWhiteSpace(newPathPrefix) ? null : newPathPrefix.Trim(),
+                TargetAddress = newTarget.Trim()
+            };
+
+            await Service.AddAsync(rule);
+
+            newHostname = string.Empty;
+            newPathPrefix = string.Empty;
+            newTarget = string.Empty;
+
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to add rule: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task ToggleAsync(HostRule rule)
+    {
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            await Service.SetEnabledAsync(rule.Id, !rule.Enabled);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to update rule: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task DeleteAsync(HostRule rule)
+    {
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            await Service.RemoveAsync(rule.Id);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to delete rule: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+}

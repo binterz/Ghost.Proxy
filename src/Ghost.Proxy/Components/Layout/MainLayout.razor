@@ -1,0 +1,22 @@
+@inherits LayoutComponentBase
+
+<div class="app-shell">
+    <header class="app-header">
+        <div class="app-brand">Ghost.Proxy</div>
+        <div class="app-tagline">YARP reverse proxy &middot; management plane</div>
+    </header>
+
+    <main class="app-content">
+        @Body
+    </main>
+
+    <footer class="app-footer">
+        <span class="muted">Host rules are hot-reloaded into the proxy at runtime.</span>
+    </footer>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">&times;</span>
+</div>

@@ -1,0 +1,20 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+    "ServiceBusConnection": "",
+    "CertificateWorkQueue": "certificate-work",
+    "ConnectionStrings__GhostProxy": "Data Source=../Ghost.Proxy/ghost-proxy.db",
+    "Certificates__Mode": "AzureFunction",
+    "Certificates__Challenge__Type": "Dns01",
+    "Certificates__Acme__Server": "LetsEncryptStaging",
+    "Certificates__Acme__AccountKeyPath": "certs/acme-account.key",
+    "Certificates__Storage__CertificateDirectory": "certs",
+    "Certificates__Storage__PfxPassword": "",
+    "Certificates__ServiceBus__ConnectionString": "",
+    "Certificates__ServiceBus__QueueName": "certificate-work",
+    "Dns__Technitium__ServerUrl": "",
+    "Dns__Technitium__Token": ""
+  }
+}

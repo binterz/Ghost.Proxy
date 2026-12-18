@@ -1,0 +1,67 @@
+# Tasks
+
+Backlog and working agreements. Keep this current; move completed items to **Done**.
+Agents: pick up the next agreed item unless told otherwise, and update this file when
+you finish or discover work.
+
+## Now
+
+- [x] Scaffold agent-agnostic instructions (`AGENTS.md` + `docs/agent/`).
+- [x] Scaffold modular solution (`Core` / `Certificates` / `Dns` / `Host` + tests);
+      `dotnet build` green.
+- [x] **First vertical slice:** `HostRule` model + EF Core (SQLite) persistence +
+      dynamic YARP config (`ProxyConfigManager` over YARP's `InMemoryConfigProvider`) +
+      Host wiring + minimal management API (`/_ghost/rules`). Build green; mapper tests pass.
+- [x] Prove dynamic reload: added a rule at runtime → YARP matched the new route and
+      forwarded to the configured target (confirmed in host logs; `404` → route matched,
+      no restart). A full `200` from a throwaway backend is blocked by the sandbox's
+      cross-process loopback policy — re-verify against a real backend outside the sandbox.
+- [x] **Management UI (Blazor Server):** host-rules page (`/`) with list / add /
+      enable-disable / delete; per-page `@rendermode InteractiveServer`; `HostRuleService`
+      refactored to `IDbContextFactory<GhostProxyDbContext>` (one context per operation) and
+      registered singleton so it is safe to inject into circuit-scoped components. Build +
+      format green; verified end-to-end (prerendered page, static assets, `/_framework`
+      scripts, and full CRUD reflected in the UI).
+- [x] **Certificates subsystem (ACME):** `CertesCertificateIssuer` (Certes 4.1.0) with
+      account-key persistence, HTTP-01 + DNS-01 challenge handlers behind one abstraction,
+      `CertificateService` (CRUD + due/renewal queries), `CertificateWorker`,
+      `FileCertificateStore` (PFX per hostname), config-driven execution modes
+      (`Disabled` / `HostedService` / `AzureFunction`), Service Bus work publisher,
+      management API (`/_ghost/certificates`), HTTP-01 challenge middleware, and Kestrel
+      SNI termination (`ServerCertificateSelector` over a refreshed certificate snapshot).
+      Let's Encrypt **staging** is the default ACME server.
+- [x] **Dns:** Technitium DNS-01 provider (hand-rolled REST client against the documented
+      Technitium HTTP API: bearer-token auth with user/password fallback, TXT record
+      add-with-overwrite / delete-by-value), behind the pluggable `IDnsProvider` abstraction.
+- [x] **Azure Functions executor:** `Ghost.Proxy.Functions` (isolated worker, net10.0) with
+      a Service Bus queue trigger that processes certificate work items using the same
+      issuance stack; `local.settings.sample.json` documents the shared config.
+
+## Next
+
+- Verify the Technitium provider against a real Technitium server (API shape is
+  implemented from the official APIDOCS.md but not yet exercised end-to-end).
+- Verify the full ACME flow against Let's Encrypt **staging** (needs public DNS /
+  reachable HTTP for the challenge — blocked in this sandbox).
+- Run the Functions project against a real (or emulator) Service Bus queue and a shared
+  SQLite DB + cert directory with the Host; confirm work-item round-trip.
+- Verify HTTPS termination end-to-end (issue a cert for a local hostname, confirm Kestrel
+  serves it via SNI).
+- Certificates management UI page (list / request / delete) alongside the host-rules page.
+
+## Later / ideas
+
+- Additional DNS providers beyond Technitium.
+- Timer-triggered reconciliation in the Functions executor (today, AzureFunction mode
+  relies on the Host publishing `reconcile`/`issue` work items).
+- Auto-provision `ManagedCertificate` rows from `HostRule` entries (certificates are
+  currently requested explicitly and independent of host rules).
+- Multi-node / HA (only if a real need arises).
+- Polish: input validation, authn/z on the management UI, audit logging.
+
+## Done
+
+- [x] Scaffold agent-agnostic instructions (`AGENTS.md` + `docs/agent/`).
+- [x] Decide scope: YARP-based reverse-proxy **management plane** (see `context.md`).
+- [x] Decide structure: modular (Core/Certificates/Dns/Host), SQLite/EF Core, Blazor Server.
+- [x] Scaffold 7 projects, wire references + packages, build green.
