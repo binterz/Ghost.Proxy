@@ -1,0 +1,303 @@
+@page "/settings"
+@rendermode InteractiveServer
+@inject SettingsService Service
+@inject IConfiguration Configuration
+
+<PageTitle>Settings &middot; Ghost.Proxy</PageTitle>
+
+<h1>Settings</h1>
+
+<p class="muted">
+    Runtime-tunable settings are stored in the database and take precedence over
+    appsettings/environment values. Leave a field blank to inherit the configured value.
+    Secrets and startup-only settings stay in appsettings/environment (see below).
+</p>
+
+@if (errorMessage is not null)
+{
+    <p class="error" role="alert">@errorMessage</p>
+}
+
+@if (successMessage is not null)
+{
+    <p class="success" role="status">@successMessage</p>
+}
+
+@if (!isLoaded)
+{
+    <p class="muted">Loading settings&hellip;</p>
+}
+else
+{
+    @if (_overrides is not null)
+    {
+        <p class="notice">
+            Database overrides are active (last saved @_overrides.UpdatedAt.ToString("yyyy-MM-dd HH:mm") UTC).
+        </p>
+    }
+    else
+    {
+        <p class="muted">No database overrides &mdash; every value is inherited.</p>
+    }
+
+    <h2>Certificates</h2>
+    <div class="settings-form">
+        <div class="field">
+            <label for="renewal-threshold">Renewal threshold (days)</label>
+            <input id="renewal-threshold" @bind:event="oninput" @bind="renewalThreshold" placeholder="inherit" />
+            <span class="hint">Renew when a certificate expires within this many days. Effective: @EffectiveRenewalThreshold</span>
+        </div>
+        <div class="field">
+            <label for="reconcile-interval">Reconcile interval (minutes)</label>
+            <input id="reconcile-interval" @bind:event="oninput" @bind="reconcileInterval" placeholder="inherit" />
+            <span class="hint">How often the certificate worker checks for due renewals. Effective: @EffectiveReconcileInterval</span>
+        </div>
+        <div class="field">
+            <label for="acme-server">ACME server</label>
+            <select id="acme-server" @bind="acmeServer">
+                <option value="">Inherit (@EffectiveAcmeServer)</option>
+                <option value="LetsEncryptStaging">Let's Encrypt staging</option>
+                <option value="LetsEncryptProduction">Let's Encrypt production</option>
+                <option value="Custom">Custom directory URL</option>
+            </select>
+            <span class="hint">Applies to the next issuance. Effective: @EffectiveAcmeServer</span>
+        </div>
+        <div class="field">
+            <label for="acme-directory-url">ACME directory URL</label>
+            <input id="acme-directory-url" @bind:event="oninput" @bind="acmeDirectoryUrl" placeholder="inherit" />
+            <span class="hint">Required when the server is &quot;Custom&quot;. Effective: @(EffectiveAcmeDirectoryUrl ?? "\u2014")</span>
+        </div>
+        <div class="field">
+            <label for="acme-contact-email">ACME contact email</label>
+            <input id="acme-contact-email" @bind:event="oninput" @bind="acmeContactEmail" placeholder="inherit" />
+            <span class="hint">Used when registering the ACME account. Effective: @(EffectiveAcmeContactEmail ?? "\u2014")</span>
+        </div>
+    </div>
+
+    <h2>DNS-01 challenges</h2>
+    <div class="settings-form">
+        <div class="field">
+            <label for="dns01-zone">Zone</label>
+            <input id="dns01-zone" @bind:event="oninput" @bind="dns01Zone" placeholder="inherit" />
+            <span class="hint">DNS zone used for TXT challenge records. Effective: @(EffectiveDns01Zone ?? "\u2014")</span>
+        </div>
+        <div class="field">
+            <label for="dns01-ttl">TTL (seconds)</label>
+            <input id="dns01-ttl" @bind:event="oninput" @bind="dns01Ttl" placeholder="inherit" />
+            <span class="hint">0 omits the TTL parameter. Effective: @EffectiveDns01Ttl</span>
+        </div>
+    </div>
+
+    <div class="settings-actions">
+        <button type="button" disabled="@isBusy" @onclick="SaveAsync">Save settings</button>
+        <button type="button" class="danger" disabled="@isBusy || _overrides is null" @onclick="ResetAsync">
+            Clear overrides
+        </button>
+    </div>
+
+    <h2>Startup configuration</h2>
+    <p class="muted">
+        These values come from appsettings/environment variables and are only read at startup.
+    </p>
+    <table class="rules-table">
+        <thead>
+            <tr>
+                <th>Setting</th>
+                <th>Value</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>Execution mode</td>
+                <td><code>@_certificateOptions.Mode</code></td>
+            </tr>
+            <tr>
+                <td>Challenge type</td>
+                <td><code>@_certificateOptions.Challenge.Type</code></td>
+            </tr>
+            <tr>
+                <td>TLS termination</td>
+                <td>@(_certificateOptions.Tls.Enabled ? $"enabled on port {_certificateOptions.Tls.Port}" : "disabled")</td>
+            </tr>
+            <tr>
+                <td>Certificate directory</td>
+                <td><code>@_certificateOptions.Storage.CertificateDirectory</code></td>
+            </tr>
+            <tr>
+                <td>ACME account key path</td>
+                <td><code>@_certificateOptions.Acme.AccountKeyPath</code></td>
+            </tr>
+            <tr>
+                <td>Technitium server</td>
+                <td><code>@(_technitiumOptions.ServerUrl ?? "not configured")</code></td>
+            </tr>
+            <tr>
+                <td>Work queue</td>
+                <td><code>@(_certificateOptions.ServiceBus.QueueName ?? "not configured")</code></td>
+            </tr>
+        </tbody>
+    </table>
+}
+
+@code {
+    private bool isLoaded;
+    private bool isBusy;
+    private string? errorMessage;
+    private string? successMessage;
+
+    private AppSettings? _overrides;
+    private CertificateOptions _certificateOptions = new();
+    private TechnitiumOptions _technitiumOptions = new();
+
+    private string renewalThreshold = string.Empty;
+    private string reconcileInterval = string.Empty;
+    private string acmeServer = string.Empty;
+    private string acmeDirectoryUrl = string.Empty;
+    private string acmeContactEmail = string.Empty;
+    private string dns01Zone = string.Empty;
+    private string dns01Ttl = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _overrides = await Service.GetOverridesAsync();
+        _certificateOptions = Configuration.GetSection(CertificateOptions.SectionName).Get<CertificateOptions>() ?? new CertificateOptions();
+        _technitiumOptions = Configuration.GetSection(TechnitiumOptions.SectionName).Get<TechnitiumOptions>() ?? new TechnitiumOptions();
+
+        renewalThreshold = _overrides?.RenewalThresholdDays?.ToString() ?? string.Empty;
+        reconcileInterval = _overrides?.ReconcileIntervalMinutes?.ToString() ?? string.Empty;
+        acmeServer = _overrides?.AcmeServer?.ToString() ?? string.Empty;
+        acmeDirectoryUrl = _overrides?.AcmeDirectoryUrl ?? string.Empty;
+        acmeContactEmail = _overrides?.AcmeContactEmail ?? string.Empty;
+        dns01Zone = _overrides?.Dns01Zone ?? string.Empty;
+        dns01Ttl = _overrides?.Dns01TtlSeconds?.ToString() ?? string.Empty;
+
+        isLoaded = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        errorMessage = null;
+        successMessage = null;
+
+        if (!TryParseOptionalInt(renewalThreshold, "Renewal threshold", 0, out var renewalDays) ||
+            !TryParseOptionalInt(reconcileInterval, "Reconcile interval", 1, out var intervalMinutes) ||
+            !TryParseOptionalInt(dns01Ttl, "DNS-01 TTL", 0, out var ttlSeconds))
+        {
+            return;
+        }
+
+        AcmeServer? acmeServerOverride = null;
+        if (!string.IsNullOrWhiteSpace(acmeServer))
+        {
+            if (!Enum.TryParse<AcmeServer>(acmeServer.Trim(), ignoreCase: true, out var parsedServer))
+            {
+                errorMessage = $"'{acmeServer}' is not a known ACME server.";
+                return;
+            }
+
+            acmeServerOverride = parsedServer;
+        }
+
+        var settings = new AppSettings
+        {
+            RenewalThresholdDays = renewalDays,
+            ReconcileIntervalMinutes = intervalMinutes,
+            AcmeServer = acmeServerOverride,
+            AcmeDirectoryUrl = NullIfBlank(acmeDirectoryUrl),
+            AcmeContactEmail = NullIfBlank(acmeContactEmail),
+            Dns01Zone = NullIfBlank(dns01Zone),
+            Dns01TtlSeconds = ttlSeconds,
+        };
+
+        var effectiveServer = settings.AcmeServer ?? _certificateOptions.Acme.Server;
+        var effectiveDirectoryUrl = settings.AcmeDirectoryUrl ?? _certificateOptions.Acme.DirectoryUrl;
+        if (effectiveServer == AcmeServer.Custom && string.IsNullOrWhiteSpace(effectiveDirectoryUrl))
+        {
+            errorMessage = "An ACME directory URL is required when the server is 'Custom'.";
+            return;
+        }
+
+        isBusy = true;
+        try
+        {
+            await Service.SaveAsync(settings);
+            successMessage = "Settings saved.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to save settings: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task ResetAsync()
+    {
+        isBusy = true;
+        errorMessage = null;
+        successMessage = null;
+        try
+        {
+            await Service.ResetAsync();
+            successMessage = "Overrides cleared. Settings inherit appsettings/defaults again.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to clear overrides: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private bool TryParseOptionalInt(string input, string fieldName, int minimum, out int? value)
+    {
+        value = null;
+
+        if (string.IsNullOrWhiteSpace(input))
+            return true;
+
+        if (!int.TryParse(input.Trim(), out var parsed) || parsed < minimum)
+        {
+            errorMessage = $"{fieldName} must be a whole number of at least {minimum}.";
+            return false;
+        }
+
+        value = parsed;
+        return true;
+    }
+
+    private static string? NullIfBlank(string value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private string EffectiveRenewalThreshold =>
+        (_overrides?.RenewalThresholdDays ?? _certificateOptions.RenewalThresholdDays).ToString();
+
+    private string EffectiveReconcileInterval =>
+        (_overrides?.ReconcileIntervalMinutes ?? _certificateOptions.ReconcileIntervalMinutes).ToString();
+
+    private string EffectiveAcmeServer =>
+        (_overrides?.AcmeServer ?? _certificateOptions.Acme.Server).ToString();
+
+    private string? EffectiveAcmeDirectoryUrl =>
+        _overrides?.AcmeDirectoryUrl ?? _certificateOptions.Acme.DirectoryUrl;
+
+    private string? EffectiveAcmeContactEmail =>
+        _overrides?.AcmeContactEmail ?? _certificateOptions.Acme.ContactEmail;
+
+    private string? EffectiveDns01Zone =>
+        _overrides?.Dns01Zone ?? _technitiumOptions.Zone;
+
+    private int EffectiveDns01Ttl =>
+        _overrides?.Dns01TtlSeconds ?? _technitiumOptions.TtlSeconds;
+}

@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Ghost.Proxy.Certificates.Storage;
 using Ghost.Proxy.Core.Certificates;
 using Ghost.Proxy.Core.Persistence;
+using Ghost.Proxy.Core.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -14,15 +15,18 @@ public sealed class CertificateService
     private readonly IDbContextFactory<GhostProxyDbContext> _contextFactory;
     private readonly ICertificateStore _store;
     private readonly CertificateOptions _options;
+    private readonly SettingsService _settings;
 
     public CertificateService(
         IDbContextFactory<GhostProxyDbContext> contextFactory,
         ICertificateStore store,
-        IOptions<CertificateOptions> options)
+        IOptions<CertificateOptions> options,
+        SettingsService settings)
     {
         _contextFactory = contextFactory;
         _store = store;
         _options = options.Value;
+        _settings = settings;
     }
 
     public async Task<IReadOnlyList<ManagedCertificate>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -85,9 +89,10 @@ public sealed class CertificateService
     public async Task<IReadOnlyList<ManagedCertificate>> GetDueAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var duePredicate = await BuildDuePredicateAsync(cancellationToken);
         return await db.ManagedCertificates
             .AsNoTracking()
-            .Where(BuildDuePredicate())
+            .Where(duePredicate)
             .OrderBy(c => c.UpdatedAt)
             .ToListAsync(cancellationToken);
     }
@@ -95,11 +100,12 @@ public sealed class CertificateService
     public async Task<bool> TryMarkRenewingAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
+        var duePredicate = await BuildDuePredicateAsync(cancellationToken);
 
         await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
         var affected = await db.ManagedCertificates
             .Where(c => c.Id == id)
-            .Where(BuildDuePredicate())
+            .Where(duePredicate)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(c => c.Status, CertificateStatus.Renewing)
                 .SetProperty(c => c.UpdatedAt, now), cancellationToken);
@@ -137,10 +143,13 @@ public sealed class CertificateService
                 .SetProperty(c => c.UpdatedAt, now), cancellationToken);
     }
 
-    private Expression<Func<ManagedCertificate, bool>> BuildDuePredicate()
+    private async Task<Expression<Func<ManagedCertificate, bool>>> BuildDuePredicateAsync(CancellationToken cancellationToken)
     {
+        var overrides = await _settings.GetOverridesAsync(cancellationToken);
+        var renewalThresholdDays = overrides?.RenewalThresholdDays ?? _options.RenewalThresholdDays;
+
         var now = DateTime.UtcNow;
-        var renewalThreshold = now.AddDays(Math.Max(0, _options.RenewalThresholdDays));
+        var renewalThreshold = now.AddDays(Math.Max(0, renewalThresholdDays));
         var staleRenewingBefore = now.AddMinutes(-(Math.Max(1, _options.ValidationTimeoutMinutes) + 5));
 
         return c => c.Status == CertificateStatus.Pending

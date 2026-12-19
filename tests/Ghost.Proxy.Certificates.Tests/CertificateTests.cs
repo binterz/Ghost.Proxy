@@ -7,6 +7,7 @@ using Ghost.Proxy.Certificates.Storage;
 using Ghost.Proxy.Core.Certificates;
 using Ghost.Proxy.Core.Dns;
 using Ghost.Proxy.Core.Persistence;
+using Ghost.Proxy.Core.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -348,6 +349,22 @@ public class CertificateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetDue_WhenSettingsOverrideThreshold_AppliesOverride()
+    {
+        var service = CreateService();
+        _options.RenewalThresholdDays = 30;
+
+        var expiring = await service.RequestAsync("expiring.example.com");
+        await service.MarkIssuedAsync(expiring.Id, DateTime.UtcNow.AddDays(10), "EXPIRING");
+
+        Assert.Contains(await service.GetDueAsync(), c => c.Id == expiring.Id);
+
+        await new SettingsService(_factory).SaveAsync(new AppSettings { RenewalThresholdDays = 1 });
+
+        Assert.DoesNotContain(await service.GetDueAsync(), c => c.Id == expiring.Id);
+    }
+
+    [Fact]
     public async Task TryMarkRenewing_ClaimsOnce()
     {
         var service = CreateService();
@@ -404,7 +421,7 @@ public class CertificateServiceTests : IDisposable
     }
 
     private CertificateService CreateService() =>
-        new(_factory, _store, Options.Create(_options));
+        new(_factory, _store, Options.Create(_options), new SettingsService(_factory));
 }
 
 internal sealed class TestDbContextFactory(DbContextOptions<GhostProxyDbContext> options) : IDbContextFactory<GhostProxyDbContext>
@@ -531,7 +548,7 @@ public class CertificateWorkerTests
                 db.Database.EnsureCreated();
 
             var store = new FakeCertificateStore();
-            var service = new CertificateService(factory, store, Options.Create(new CertificateOptions()));
+            var service = new CertificateService(factory, store, Options.Create(new CertificateOptions()), new SettingsService(factory));
             var issuer = new FakeCertificateIssuer();
             var worker = new CertificateWorker(
                 service,

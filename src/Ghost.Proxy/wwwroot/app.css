@@ -51,6 +51,21 @@ code {
     margin: 0.5rem 0;
 }
 
+.success {
+    color: var(--ok);
+    margin: 0.5rem 0;
+}
+
+.notice {
+    color: var(--muted);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.6rem 0.9rem;
+    margin: 0.5rem 0 1rem;
+    font-size: 0.9rem;
+}
+
 /* Layout */
 .app-shell {
     min-height: 100vh;
@@ -76,6 +91,30 @@ code {
 .app-tagline {
     color: var(--muted);
     font-size: 0.85rem;
+}
+
+.app-nav {
+    margin-left: auto;
+    display: flex;
+    gap: 1rem;
+    font-size: 0.9rem;
+}
+
+.app-nav a {
+    color: var(--muted);
+    font-weight: 600;
+    padding: 0.25rem 0;
+    border-bottom: 2px solid transparent;
+}
+
+.app-nav a:hover {
+    color: var(--text);
+    text-decoration: none;
+}
+
+.app-nav a.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
 }
 
 .app-content {
@@ -171,7 +210,8 @@ h2 {
     color: var(--muted);
 }
 
-.field input {
+.field input,
+.field select {
     background: var(--bg);
     border: 1px solid var(--border);
     color: var(--text);
@@ -186,10 +226,40 @@ h2 {
     opacity: 0.6;
 }
 
-.field input:focus {
+.field input:focus,
+.field select:focus {
     outline: none;
     border-color: var(--accent);
     box-shadow: 0 0 0 2px rgba(108, 140, 255, 0.2);
+}
+
+.field .hint {
+    color: var(--muted);
+    font-size: 0.78rem;
+    max-width: 320px;
+}
+
+/* Settings form */
+.settings-form {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 1rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem;
+}
+
+.settings-actions {
+    display: flex;
+    gap: 0.75rem;
+    margin-top: 1rem;
+}
+
+.error-cell {
+    max-width: 320px;
+    overflow-wrap: anywhere;
+    font-size: 0.85rem;
 }
 
 /* Buttons */
@@ -247,6 +317,16 @@ button.danger:hover:not(:disabled) {
 .badge.off {
     background: rgba(154, 160, 174, 0.15);
     color: var(--muted);
+}
+
+.badge.warn {
+    background: rgba(251, 191, 36, 0.15);
+    color: #fbbf24;
+}
+
+.badge.err {
+    background: rgba(255, 107, 107, 0.15);
+    color: var(--danger);
 }
 
 /* Blazor error UI */

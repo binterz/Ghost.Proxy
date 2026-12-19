@@ -1,14 +1,34 @@
 using System.Net;
 using System.Text;
+using Ghost.Proxy.Core.Persistence;
+using Ghost.Proxy.Core.Settings;
 using Ghost.Proxy.Dns.Technitium;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Ghost.Proxy.Dns.Tests;
 
-public class TechnitiumDnsProviderTests
+public class TechnitiumDnsProviderTests : IDisposable
 {
     private const string TokenName = "Ghost.Proxy";
+
+    private readonly string _dbPath;
+    private readonly TestDbContextFactory _factory;
+
+    public TechnitiumDnsProviderTests()
+    {
+        _dbPath = TestDatabase.CreatePath("ghost-proxy-dns-tests");
+        var options = new DbContextOptionsBuilder<GhostProxyDbContext>()
+            .UseSqlite($"Data Source={_dbPath}")
+            .Options;
+
+        _factory = new TestDbContextFactory(options);
+        using var db = _factory.CreateDbContext();
+        db.Database.EnsureCreated();
+    }
+
+    public void Dispose() => TestDatabase.Delete(_dbPath);
 
     [Fact]
     public async Task SetTxtRecords_SingleValue_SendsAddWithOverwriteAndText()
@@ -58,6 +78,30 @@ public class TechnitiumDnsProviderTests
         var request = Assert.Single(handler.Requests);
         AssertQuery(request, "zone", "example.com");
         AssertQuery(request, "ttl", "60");
+    }
+
+    [Fact]
+    public async Task SetTxtRecords_WhenSettingsOverrideZoneAndTtl_UsesOverride()
+    {
+        var handler = new FakeHttpMessageHandler(_ => Json("""{"status":"ok","response":{}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "test-token";
+            options.Zone = "config.example.com";
+            options.TtlSeconds = 60;
+        });
+
+        await new SettingsService(_factory).SaveAsync(new AppSettings
+        {
+            Dns01Zone = "override.example.com",
+            Dns01TtlSeconds = 120,
+        });
+
+        await provider.SetTxtRecordsAsync("_acme-challenge.example.com", ["abc123"]);
+
+        var request = Assert.Single(handler.Requests);
+        AssertQuery(request, "zone", "override.example.com");
+        AssertQuery(request, "ttl", "120");
     }
 
     [Fact]
@@ -155,7 +199,7 @@ public class TechnitiumDnsProviderTests
         Assert.Empty(handler.Requests);
     }
 
-    private static TechnitiumDnsProvider CreateProvider(
+    private TechnitiumDnsProvider CreateProvider(
         HttpMessageHandler handler,
         Action<TechnitiumOptions> configure)
     {
@@ -167,7 +211,11 @@ public class TechnitiumDnsProviderTests
             BaseAddress = new Uri("http://technitium.test/api/"),
         };
 
-        return new TechnitiumDnsProvider(httpClient, Options.Create(options), NullLogger<TechnitiumDnsProvider>.Instance);
+        return new TechnitiumDnsProvider(
+            httpClient,
+            Options.Create(options),
+            new SettingsService(_factory),
+            NullLogger<TechnitiumDnsProvider>.Instance);
     }
 
     private static HttpResponseMessage Json(string body) =>

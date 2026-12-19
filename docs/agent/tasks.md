@@ -36,6 +36,16 @@ you finish or discover work.
 - [x] **Azure Functions executor:** `Ghost.Proxy.Functions` (isolated worker, net10.0) with
       a Service Bus queue trigger that processes certificate work items using the same
       issuance stack; `local.settings.sample.json` documents the shared config.
+- [x] **Management UI — full CRUD:** host-rules page gained **edit** (`HostRuleService.UpdateAsync`
+      + `PUT /_ghost/rules/{id}`); new **certificates page** (`/certificates`: list with status /
+      issued / expires / last error, request, renew, delete, disabled-mode notice); new
+      **settings page** (`/settings`); nav in the layout.
+- [x] **Database-backed settings:** `AppSettings` (single-row, nullable overrides) +
+      `SettingsService` in Core; resolution is **DB override → appsettings → defaults** at the
+      point of use, so renewal threshold, reconcile interval, ACME server/directory/contact and
+      DNS-01 zone/TTL **hot-apply**; secrets + startup-only settings stay in config and are
+      shown read-only. `EnsureCreated` + `CREATE TABLE IF NOT EXISTS` guard keeps existing DBs
+      upgradeable. Build + tests + format green; verified end-to-end against a pre-existing DB.
 
 ## Next
 
@@ -47,7 +57,8 @@ you finish or discover work.
   SQLite DB + cert directory with the Host; confirm work-item round-trip.
 - Verify HTTPS termination end-to-end (issue a cert for a local hostname, confirm Kestrel
   serves it via SNI).
-- Certificates management UI page (list / request / delete) alongside the host-rules page.
+- Replace `EnsureCreated` + table guard with proper **EF Core migrations** (schema evolution
+  for `AppSettings` and anything after it).
 
 ## Later / ideas
 
@@ -58,6 +69,8 @@ you finish or discover work.
   currently requested explicitly and independent of host rules).
 - Multi-node / HA (only if a real need arises).
 - Polish: input validation, authn/z on the management UI, audit logging.
+- More DB-backed settings (e.g. per-rule advanced options: timeouts, headers, load
+  balancing) as the domain grows.
 
 ## Done
 

@@ -71,6 +71,10 @@ await using (var scope = app.Services.CreateAsyncScope())
     await using var db = await dbFactory.CreateDbContextAsync();
     await db.Database.EnsureCreatedAsync();
 
+    // EnsureCreated is a no-op for databases that already exist, so tables added after
+    // the first release need an explicit guard to keep existing installs upgradeable.
+    await db.Database.ExecuteSqlRawAsync(Schema.AppSettingsTableSql);
+
     var rules = await db.HostRules.AsNoTracking().ToListAsync();
     scope.ServiceProvider.GetRequiredService<ProxyConfigManager>().Reload(rules);
 }
@@ -100,6 +104,17 @@ app.MapPost("/_ghost/rules", async (HostRuleService service, CreateHostRule requ
     };
     var created = await service.AddAsync(rule, ct);
     return Results.Created($"/_ghost/rules/{created.Id}", created);
+});
+
+app.MapPut("/_ghost/rules/{id:guid}", async (HostRuleService service, Guid id, CreateHostRule request, CancellationToken ct) =>
+{
+    var rule = new HostRule
+    {
+        Hostname = request.Hostname,
+        PathPrefix = request.PathPrefix,
+        TargetAddress = request.TargetAddress
+    };
+    return await service.UpdateAsync(id, rule, ct) ? Results.NoContent() : Results.NotFound();
 });
 
 app.MapDelete("/_ghost/rules/{id:guid}", async (HostRuleService service, Guid id, CancellationToken ct) =>
@@ -135,3 +150,22 @@ app.Run();
 public record CreateHostRule(string Hostname, string? PathPrefix, string TargetAddress);
 
 public record CreateCertificate(string Hostname);
+
+file static class Schema
+{
+    // Mirrors the EF Core mapping for AppSettings (see GhostProxyDbContext.OnModelCreating);
+    // kept in sync manually because the app bootstraps with EnsureCreated rather than migrations.
+    public static string AppSettingsTableSql { get; } = """
+        CREATE TABLE IF NOT EXISTS "AppSettings" (
+            "Id" INTEGER NOT NULL CONSTRAINT "PK_AppSettings" PRIMARY KEY,
+            "RenewalThresholdDays" INTEGER NULL,
+            "ReconcileIntervalMinutes" INTEGER NULL,
+            "AcmeServer" INTEGER NULL,
+            "AcmeDirectoryUrl" TEXT NULL,
+            "AcmeContactEmail" TEXT NULL,
+            "Dns01Zone" TEXT NULL,
+            "Dns01TtlSeconds" INTEGER NULL,
+            "UpdatedAt" TEXT NOT NULL
+        );
+        """;
+}

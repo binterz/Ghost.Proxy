@@ -1,3 +1,5 @@
+using Ghost.Proxy.Core.Certificates;
+
 namespace Ghost.Proxy.Certificates;
 
 public class CertificateOptions
@@ -36,13 +38,6 @@ public enum CertificateChallengeType
 {
     Dns01 = 0,
     Http01 = 1,
-}
-
-public enum AcmeServer
-{
-    LetsEncryptStaging = 0,
-    LetsEncryptProduction = 1,
-    Custom = 2,
 }
 
 public class AcmeOptions

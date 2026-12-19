@@ -1,0 +1,189 @@
+@page "/certificates"
+@rendermode InteractiveServer
+@inject CertificateService Service
+@inject ICertificateWorkPublisher Publisher
+@inject IOptions<CertificateOptions> Options
+
+<PageTitle>Certificates &middot; Ghost.Proxy</PageTitle>
+
+<h1>Certificates</h1>
+
+@if (Options.Value.Mode == CertificateExecutionMode.Disabled)
+{
+    <p class="notice">
+        Certificate execution is <strong>disabled</strong> (<code>Certificates:Mode</code>).
+        Requests will stay <span class="badge warn">pending</span> until an execution mode is enabled.
+    </p>
+}
+
+@if (errorMessage is not null)
+{
+    <p class="error" role="alert">@errorMessage</p>
+}
+
+@if (certificates is null)
+{
+    <p class="muted">Loading certificates&hellip;</p>
+}
+else if (certificates.Count == 0)
+{
+    <p class="muted">No certificates are managed yet. Request one below.</p>
+}
+else
+{
+    <table class="rules-table">
+        <thead>
+            <tr>
+                <th>Hostname</th>
+                <th>Status</th>
+                <th>Issued</th>
+                <th>Expires</th>
+                <th>Last error</th>
+                <th class="actions-col">Actions</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var certificate in certificates)
+            {
+                <tr>
+                    <td>@certificate.Hostname</td>
+                    <td><span class="@StatusBadgeClass(certificate.Status)">@certificate.Status.ToString().ToLowerInvariant()</span></td>
+                    <td>@FormatDate(certificate.IssuedAt)</td>
+                    <td>@FormatDate(certificate.ExpiresAt)</td>
+                    <td class="muted error-cell" title="@certificate.LastError">@Truncate(certificate.LastError)</td>
+                    <td class="actions-col">
+                        <button type="button" class="small" disabled="@isBusy || IsInFlight(certificate.Status)" @onclick="() => RenewAsync(certificate)">
+                            Renew
+                        </button>
+                        <button type="button" class="small danger" disabled="@isBusy" @onclick="() => DeleteAsync(certificate)">
+                            Delete
+                        </button>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+<h2>Request a certificate</h2>
+<div class="add-form">
+    <div class="field">
+        <label for="new-cert-hostname">Hostname</label>
+        <input id="new-cert-hostname" @bind:event="oninput" @bind="newHostname" placeholder="example.com" />
+    </div>
+    <button type="button" disabled="@isBusy" @onclick="RequestAsync">Request certificate</button>
+</div>
+
+@code {
+    private IReadOnlyList<ManagedCertificate>? certificates;
+    private string? errorMessage;
+    private bool isBusy;
+    private string newHostname = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        errorMessage = null;
+        try
+        {
+            certificates = await Service.GetAllAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to load certificates: {ex.Message}";
+        }
+    }
+
+    private async Task RequestAsync()
+    {
+        if (string.IsNullOrWhiteSpace(newHostname))
+        {
+            errorMessage = "Hostname is required.";
+            return;
+        }
+
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            var certificate = await Service.RequestAsync(newHostname.Trim());
+            await PublishIssueAsync(certificate.Id);
+            newHostname = string.Empty;
+            await LoadAsync();
+        }
+        catch (ArgumentException ex)
+        {
+            errorMessage = ex.Message;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to request certificate: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task RenewAsync(ManagedCertificate certificate)
+    {
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            var renewed = await Service.RequestAsync(certificate.Hostname);
+            await PublishIssueAsync(renewed.Id);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to renew certificate: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task DeleteAsync(ManagedCertificate certificate)
+    {
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            await Service.DeleteAsync(certificate.Id);
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to delete certificate: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private Task PublishIssueAsync(Guid certificateId) =>
+        Publisher.PublishAsync(new CertificateWorkItem(CertificateWorkActions.Issue, certificateId, DateTimeOffset.UtcNow));
+
+    private static bool IsInFlight(CertificateStatus status) =>
+        status is CertificateStatus.Pending or CertificateStatus.Renewing;
+
+    private static string StatusBadgeClass(CertificateStatus status) => status switch
+    {
+        CertificateStatus.Issued => "badge on",
+        CertificateStatus.Failed => "badge err",
+        _ => "badge warn",
+    };
+
+    private static string FormatDate(DateTime? value) =>
+        value?.ToString("yyyy-MM-dd HH:mm") ?? "\u2014";
+
+    private static string? Truncate(string? value) =>
+        string.IsNullOrEmpty(value) ? null : value.Length <= 60 ? value : string.Concat(value.AsSpan(0, 57), "...");
+}

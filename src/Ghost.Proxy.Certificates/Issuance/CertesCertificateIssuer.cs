@@ -4,6 +4,8 @@ using Certes.Acme;
 using Certes.Acme.Resource;
 using Certes.Jws;
 using Certes.Pkcs;
+using Ghost.Proxy.Core.Certificates;
+using Ghost.Proxy.Core.Settings;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -13,19 +15,23 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
 {
     private readonly IEnumerable<IAcmeChallengeHandler> _challengeHandlers;
     private readonly CertificateOptions _options;
+    private readonly SettingsService _settings;
     private readonly ILogger<CertesCertificateIssuer> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private AccountKey? _accountKey;
     private IAccountContext? _account;
+    private Uri? _accountDirectoryUri;
 
     public CertesCertificateIssuer(
         IEnumerable<IAcmeChallengeHandler> challengeHandlers,
         IOptions<CertificateOptions> options,
+        SettingsService settings,
         ILogger<CertesCertificateIssuer> logger)
     {
         _challengeHandlers = challengeHandlers;
         _options = options.Value;
+        _settings = settings;
         _logger = logger;
     }
 
@@ -36,8 +42,10 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            var acme = CreateAcmeContext(GetOrCreateAccountKey());
-            await EnsureAccountAsync(acme, cancellationToken);
+            var acmeSettings = await GetEffectiveAcmeSettingsAsync(cancellationToken);
+            var directoryUri = GetDirectoryUri(acmeSettings);
+            var acme = CreateAcmeContext(directoryUri, GetOrCreateAccountKey());
+            await EnsureAccountAsync(acme, directoryUri, acmeSettings, cancellationToken);
 
             var order = await acme.NewOrder([hostname], null, null);
             var authorizations = await order.Authorizations();
@@ -68,18 +76,28 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         }
     }
 
-    private AcmeContext CreateAcmeContext(AccountKey accountKey) =>
-        new(GetDirectoryUri(), accountKey.SignatureKey);
+    private AcmeContext CreateAcmeContext(Uri directoryUri, AccountKey accountKey) =>
+        new(directoryUri, accountKey.SignatureKey);
 
-    private Uri GetDirectoryUri() => _options.Acme.Server switch
+    private async Task<EffectiveAcmeSettings> GetEffectiveAcmeSettingsAsync(CancellationToken cancellationToken)
+    {
+        var overrides = await _settings.GetOverridesAsync(cancellationToken);
+        return new EffectiveAcmeSettings(
+            overrides?.AcmeServer ?? _options.Acme.Server,
+            overrides?.AcmeDirectoryUrl ?? _options.Acme.DirectoryUrl,
+            overrides?.AcmeContactEmail ?? _options.Acme.ContactEmail);
+    }
+
+    private Uri GetDirectoryUri(EffectiveAcmeSettings acmeSettings) => acmeSettings.Server switch
     {
         AcmeServer.LetsEncryptProduction => WellKnownServers.LetsEncryptV2,
         AcmeServer.LetsEncryptStaging => WellKnownServers.LetsEncryptStagingV2,
         AcmeServer.Custom => new Uri(
-            _options.Acme.DirectoryUrl
+            acmeSettings.DirectoryUrl
             ?? throw new InvalidOperationException(
-                $"{CertificateOptions.SectionName}:Acme:DirectoryUrl is required when Server is '{AcmeServer.Custom}'.")),
-        _ => throw new ArgumentOutOfRangeException(nameof(CertificateOptions), _options.Acme.Server, "Unknown ACME server."),
+                $"An ACME directory URL is required when the server is '{AcmeServer.Custom}' " +
+                $"(set {CertificateOptions.SectionName}:Acme:DirectoryUrl or the AcmeDirectoryUrl setting).")),
+        _ => throw new ArgumentOutOfRangeException(nameof(CertificateOptions), acmeSettings.Server, "Unknown ACME server."),
     };
 
     private AccountKey GetOrCreateAccountKey()
@@ -113,10 +131,18 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         return _accountKey;
     }
 
-    private async Task EnsureAccountAsync(IAcmeContext acme, CancellationToken cancellationToken)
+    private async Task EnsureAccountAsync(
+        IAcmeContext acme,
+        Uri directoryUri,
+        EffectiveAcmeSettings acmeSettings,
+        CancellationToken cancellationToken)
     {
-        if (_account is not null)
+        if (_account is not null && _accountDirectoryUri == directoryUri)
             return;
+
+        // ACME accounts are per-server, so a settings change that switched the directory
+        // invalidates the cached account and a new one must be resolved/created.
+        _account = null;
 
         try
         {
@@ -124,6 +150,7 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
             if (existing is not null)
             {
                 _account = existing;
+                _accountDirectoryUri = directoryUri;
                 return;
             }
         }
@@ -132,11 +159,12 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
             // No account exists yet (or it is not retrievable); fall through and create one.
         }
 
-        var contact = string.IsNullOrWhiteSpace(_options.Acme.ContactEmail)
+        var contact = string.IsNullOrWhiteSpace(acmeSettings.ContactEmail)
             ? new List<string>()
-            : [$"mailto:{_options.Acme.ContactEmail}"];
+            : [$"mailto:{acmeSettings.ContactEmail}"];
 
         _account = await acme.NewAccount(contact, true);
+        _accountDirectoryUri = directoryUri;
         _logger.LogInformation("Registered new ACME account.");
     }
 
@@ -236,4 +264,6 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
             await Task.Delay(pollInterval, cancellationToken);
         }
     }
+
+    private sealed record EffectiveAcmeSettings(AcmeServer Server, string? DirectoryUrl, string? ContactEmail);
 }

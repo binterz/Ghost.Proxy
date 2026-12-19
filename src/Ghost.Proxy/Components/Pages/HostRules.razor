@@ -36,7 +36,7 @@ else
             {
                 <tr>
                     <td>@rule.Hostname</td>
-                    <td>@(string.IsNullOrWhiteSpace(rule.PathPrefix) ? "&mdash;" : rule.PathPrefix)</td>
+                    <td>@(string.IsNullOrWhiteSpace(rule.PathPrefix) ? "\u2014" : rule.PathPrefix)</td>
                     <td><code>@rule.TargetAddress</code></td>
                     <td>
                         @if (rule.Enabled)
@@ -49,6 +49,9 @@ else
                         }
                     </td>
                     <td class="actions-col">
+                        <button type="button" class="small" disabled="@isBusy" @onclick="() => StartEdit(rule)">
+                            Edit
+                        </button>
                         <button type="button" class="small" disabled="@isBusy" @onclick="() => ToggleAsync(rule)">
                             @(rule.Enabled ? "Disable" : "Enable")
                         </button>
@@ -62,7 +65,7 @@ else
     </table>
 }
 
-<h2>Add a rule</h2>
+<h2>@(editingId is null ? "Add a rule" : "Edit rule")</h2>
 <div class="add-form">
     <div class="field">
         <label for="new-hostname">Hostname</label>
@@ -76,13 +79,22 @@ else
         <label for="new-target">Target address</label>
         <input id="new-target" @bind:event="oninput" @bind="newTarget" placeholder="http://127.0.0.1:5000" />
     </div>
-    <button type="button" disabled="@isBusy" @onclick="AddAsync">Add rule</button>
+    @if (editingId is null)
+    {
+        <button type="button" disabled="@isBusy" @onclick="AddAsync">Add rule</button>
+    }
+    else
+    {
+        <button type="button" disabled="@isBusy" @onclick="SaveEditAsync">Save changes</button>
+        <button type="button" class="small" disabled="@isBusy" @onclick="CancelEdit">Cancel</button>
+    }
 </div>
 
 @code {
     private IReadOnlyList<HostRule>? rules;
     private string? errorMessage;
     private bool isBusy;
+    private Guid? editingId;
 
     private string newHostname = string.Empty;
     private string newPathPrefix = string.Empty;
@@ -108,34 +120,67 @@ else
 
     private async Task AddAsync()
     {
-        if (string.IsNullOrWhiteSpace(newHostname) || string.IsNullOrWhiteSpace(newTarget))
-        {
-            errorMessage = "Hostname and target address are required.";
+        if (!TryReadForm(out var rule))
             return;
-        }
 
         isBusy = true;
         errorMessage = null;
         try
         {
-            var rule = new HostRule
-            {
-                Hostname = newHostname.Trim(),
-                PathPrefix = string.IsNullOrWhiteSpace(newPathPrefix) ? null : newPathPrefix.Trim(),
-                TargetAddress = newTarget.Trim()
-            };
-
             await Service.AddAsync(rule);
-
-            newHostname = string.Empty;
-            newPathPrefix = string.Empty;
-            newTarget = string.Empty;
-
+            ClearForm();
             await LoadAsync();
         }
         catch (Exception ex)
         {
             errorMessage = $"Failed to add rule: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private void StartEdit(HostRule rule)
+    {
+        editingId = rule.Id;
+        newHostname = rule.Hostname;
+        newPathPrefix = rule.PathPrefix ?? string.Empty;
+        newTarget = rule.TargetAddress;
+        errorMessage = null;
+    }
+
+    private void CancelEdit()
+    {
+        editingId = null;
+        ClearForm();
+        errorMessage = null;
+    }
+
+    private async Task SaveEditAsync()
+    {
+        if (editingId is not { } id || !TryReadForm(out var rule))
+            return;
+
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            if (!await Service.UpdateAsync(id, rule))
+            {
+                errorMessage = "The rule no longer exists. It may have been deleted.";
+                editingId = null;
+            }
+            else
+            {
+                CancelEdit();
+            }
+
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"Failed to update rule: {ex.Message}";
         }
         finally
         {
@@ -169,6 +214,8 @@ else
         try
         {
             await Service.RemoveAsync(rule.Id);
+            if (editingId == rule.Id)
+                CancelEdit();
             await LoadAsync();
         }
         catch (Exception ex)
@@ -179,5 +226,30 @@ else
         {
             isBusy = false;
         }
+    }
+
+    private bool TryReadForm(out HostRule rule)
+    {
+        if (string.IsNullOrWhiteSpace(newHostname) || string.IsNullOrWhiteSpace(newTarget))
+        {
+            errorMessage = "Hostname and target address are required.";
+            rule = new HostRule();
+            return false;
+        }
+
+        rule = new HostRule
+        {
+            Hostname = newHostname.Trim(),
+            PathPrefix = string.IsNullOrWhiteSpace(newPathPrefix) ? null : newPathPrefix.Trim(),
+            TargetAddress = newTarget.Trim()
+        };
+        return true;
+    }
+
+    private void ClearForm()
+    {
+        newHostname = string.Empty;
+        newPathPrefix = string.Empty;
+        newTarget = string.Empty;
     }
 }

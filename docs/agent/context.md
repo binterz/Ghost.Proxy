@@ -59,9 +59,13 @@ with.**
 - [x] Project structure — **resolved:** modular `Core` / `Certificates` / `Dns` / `Host`
       (+ `Functions` executor).
 - [x] Storage backend — **resolved:** everything relational lives in the same SQLite /
-      EF Core database (host rules + `ManagedCertificates`); DNS provider settings are
-      configuration-driven (appsettings / env), not database-stored. Issued certificates
-      are stored as PFX files on disk (`Certificates:Storage:CertificateDirectory`).
+      EF Core database (host rules + `ManagedCertificates` + the single-row `AppSettings`
+      runtime-settings overrides). Issued certificates are stored as PFX files on disk
+      (`Certificates:Storage:CertificateDirectory`). Secrets (DNS credentials, Service Bus
+      connection string, PFX password) and startup-only settings stay configuration-driven
+      (appsettings / env); safe runtime-tunable values (renewal threshold, reconcile
+      interval, ACME server/directory/contact, DNS-01 zone/TTL) are DB-backed and
+      hot-applied via the settings UI.
 - [x] UI framework — **resolved:** Blazor Server (implemented).
 - [x] ACME client library choice — **resolved:** **Certes 4.1.0** (Let's Encrypt + staging,
       HTTP-01 and DNS-01).

@@ -11,11 +11,13 @@ add or update this file instead.
 
 > **Status:** the solution is implemented through the certificates subsystem (8 projects
 > under `src/` and `tests/`): dynamic DB-backed host rules → YARP, the Blazor Server
-> management UI, and ACME certificate issuance/renewal (HTTP-01 + DNS-01, HostedService and
-> Azure Function execution modes, Kestrel SNI TLS termination). `dotnet build` /
-> `dotnet test` / `dotnet format` are green. The Technitium provider and the full ACME flow
-> are built from documented APIs but not yet exercised against live servers — see
-> `docs/agent/tasks.md`. Keep this file current; stale guidance is worse than none.
+> management UI with **full CRUD** (host rules, certificates, and a database-backed
+> settings store with hot-apply overrides), and ACME certificate issuance/renewal
+> (HTTP-01 + DNS-01, HostedService and Azure Function execution modes, Kestrel SNI TLS
+> termination). `dotnet build` / `dotnet test` / `dotnet format` are green. The Technitium
+> provider and the full ACME flow are built from documented APIs but not yet exercised
+> against live servers — see `docs/agent/tasks.md`. Keep this file current; stale guidance
+> is worse than none.
 
 ## Project overview
 

@@ -24,6 +24,23 @@ public class HostRuleService(IDbContextFactory<GhostProxyDbContext> dbFactory, P
         return rule;
     }
 
+    public async Task<bool> UpdateAsync(Guid id, HostRule changes, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var rule = await db.HostRules.FirstOrDefaultAsync(r => r.Id == id, ct);
+        if (rule is null)
+        {
+            return false;
+        }
+
+        rule.Hostname = changes.Hostname;
+        rule.PathPrefix = changes.PathPrefix;
+        rule.TargetAddress = changes.TargetAddress;
+        await db.SaveChangesAsync(ct);
+        await ReloadAsync(db, ct);
+        return true;
+    }
+
     public async Task<bool> SetEnabledAsync(Guid id, bool enabled, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);

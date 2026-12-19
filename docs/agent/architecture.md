@@ -3,21 +3,26 @@
 How Ghost.Proxy is structured.
 
 > **Status:** scaffold + **first vertical slice** (dynamic, DB-backed host rules → YARP) +
-> **Blazor Server management UI** + **certificates subsystem** (ACME issuance/renewal with
-> HTTP-01 & DNS-01, HostedService and Azure Function execution modes, Kestrel SNI TLS
-> termination) are implemented. The Technitium DNS provider and the full ACME flow are
-> built from documented APIs but **not yet exercised against live servers** (sandbox
-> limits) — see `tasks.md` → Next.
+> **Blazor Server management UI** (full CRUD: host rules, certificates, database-backed
+> settings) + **certificates subsystem** (ACME issuance/renewal with HTTP-01 & DNS-01,
+> HostedService and Azure Function execution modes, Kestrel SNI TLS termination) are
+> implemented. The Technitium DNS provider and the full ACME flow are built from
+> documented APIs but **not yet exercised against live servers** (sandbox limits) — see
+> `tasks.md` → Next.
 
 ## Current state
 
 Solution builds green (`dotnet build`), all unit tests pass (`dotnet test`: Core, Dns,
 Certificates), and `dotnet format` is clean. The Host runs YARP with a dynamic,
 SQLite-backed host-rule config, exposes a minimal management API (`/_ghost/rules`,
-`/_ghost/certificates`), serves a Blazor Server management UI (host-rules page at `/`),
-and can terminate TLS for managed hostnames via Kestrel SNI using issued certificates.
-Certificate issuance runs either in-process (`HostedService` mode) or via a Service
-Bus-triggered Azure Function (`AzureFunction` mode), selected by configuration.
+`/_ghost/certificates`), serves a Blazor Server management UI (host rules at `/`,
+certificates at `/certificates`, settings at `/settings`), and can terminate TLS for
+managed hostnames via Kestrel SNI using issued certificates. Runtime-tunable settings
+(renewal threshold, reconcile interval, ACME server/directory/contact, DNS-01 zone/TTL)
+are stored in the database (`AppSettings` table) and hot-applied; startup-only settings
+and secrets stay in appsettings/environment. Certificate issuance runs either
+in-process (`HostedService` mode) or via a Service Bus-triggered Azure Function
+(`AzureFunction` mode), selected by configuration.
 
 ## Layout
 
@@ -27,16 +32,18 @@ Ghost.Proxy/
 ├── src/
 │   ├── Ghost.Proxy/                 # Host (ASP.NET Core): YARP data plane + Blazor Server
 │   │   │                            #   management UI + composition root / DI wiring
-│   │   ├── Components/              #   Blazor UI: App / Routes / Layout + Pages (HostRules)
+│   │   ├── Components/              #   Blazor UI: App / Routes / Layout + Pages
+│   │   │                            #   (HostRules, Certificates, Settings)
 │   │   ├── Middleware/              #   AcmeHttp01ChallengeMiddleware (serves /.well-known/acme-challenge/*)
 │   │   └── wwwroot/                 #   static assets (app.css)
 │   ├── Ghost.Proxy.Core/            # Domain model, mapper, dynamic YARP config, EF Core,
-│   │   │                            #   rule service, cert/DNS abstractions
-│   │   ├── Certificates/            #   ManagedCertificate + CertificateStatus
+│   │   │                            #   rule/settings services, cert/DNS abstractions
+│   │   ├── Certificates/            #   ManagedCertificate, CertificateStatus, AcmeServer
 │   │   ├── Dns/                     #   IDnsProvider
 │   │   ├── HostRules/               #   HostRule, mapper, service
 │   │   ├── Persistence/             #   GhostProxyDbContext + AddGhostProxyPersistence
-│   │   └── Proxying/                #   ProxyConfigManager
+│   │   ├── Proxying/                #   ProxyConfigManager
+│   │   └── Settings/                #   AppSettings entity + SettingsService (DB-backed overrides)
 │   ├── Ghost.Proxy.Certificates/    # ACME cert lifecycle (Certes), challenge handlers,
 │   │   │                            #   issuance orchestration, storage, execution modes
 │   │   ├── Hosting/                 #   CertificateHostedService, work publisher service,
@@ -58,11 +65,11 @@ Ghost.Proxy/
 
 | Project | Responsibility | References / packages |
 |---------|----------------|-----------------------|
-| `Ghost.Proxy.Core` | `HostRule` model; `HostRuleMapper` (rules → YARP `RouteConfig`/`ClusterConfig`); `ProxyConfigManager` (dynamic config via YARP's `InMemoryConfigProvider`); `HostRuleService` (CRUD + reload); EF Core `GhostProxyDbContext` + `AddGhostProxyPersistence`; `ManagedCertificate` domain; `IDnsProvider` abstraction. | `Yarp.ReverseProxy`, `Microsoft.EntityFrameworkCore(.Relational/.Sqlite)` |
+| `Ghost.Proxy.Core` | `HostRule` model; `HostRuleMapper` (rules → YARP `RouteConfig`/`ClusterConfig`); `ProxyConfigManager` (dynamic config via YARP's `InMemoryConfigProvider`); `HostRuleService` (CRUD + reload); EF Core `GhostProxyDbContext` + `AddGhostProxyPersistence`; `ManagedCertificate` domain; `AcmeServer` enum; `IDnsProvider` abstraction; `AppSettings` + `SettingsService` (DB-backed runtime settings overrides). | `Yarp.ReverseProxy`, `Microsoft.EntityFrameworkCore(.Relational/.Sqlite)` |
 | `Ghost.Proxy.Dns` | `IDnsProvider` implementations; **Technitium** first (bearer-token REST client, TXT set/delete), designed to be pluggable. | `Core`, `Microsoft.Extensions.Http` |
-| `Ghost.Proxy.Certificates` | ACME issuance/renewal via **Certes**: account-key persistence, order/authorization polling, HTTP-01 + DNS-01 challenge handlers (one abstraction, config-selected), `CertificateService` (CRUD + due/renewal state machine), `CertificateWorker`, `FileCertificateStore`, execution modes (`Disabled`/`HostedService`/`AzureFunction`), Service Bus work publisher, Kestrel SNI certificate selector. | `Core`, `Certes`, `Azure.Messaging.ServiceBus`, `Microsoft.Extensions.*` |
+| `Ghost.Proxy.Certificates` | ACME issuance/renewal via **Certes**: account-key persistence, order/authorization polling, HTTP-01 + DNS-01 challenge handlers (one abstraction, config-selected), `CertificateService` (CRUD + due/renewal state machine, live settings reads), `CertificateWorker`, `FileCertificateStore`, execution modes (`Disabled`/`HostedService`/`AzureFunction`), Service Bus work publisher, Kestrel SNI certificate selector. | `Core`, `Certes`, `Azure.Messaging.ServiceBus`, `Microsoft.Extensions.*` |
 | `Ghost.Proxy.Functions` | Azure Functions **isolated worker** app: Service Bus queue trigger processes `CertificateWorkItem`s through the same issuance stack as the Host. | `Core`, `Certificates`, `Dns`, `Microsoft.Azure.Functions.Worker(.Sdk/.Extensions.ServiceBus)` |
-| `Ghost.Proxy` (Host) | Composition root: hosts YARP, EF Core/SQLite, DI wiring, minimal management API (`/_ghost/rules`, `/_ghost/certificates`), Blazor Server management UI, HTTP-01 challenge middleware, optional Kestrel HTTPS listener with SNI certificate selection. | `Core`, `Certificates`, `Dns`, `Microsoft.EntityFrameworkCore.Sqlite` |
+| `Ghost.Proxy` (Host) | Composition root: hosts YARP, EF Core/SQLite, DI wiring, minimal management API (`/_ghost/rules`, `/_ghost/certificates`), Blazor Server management UI (host rules / certificates / settings pages), HTTP-01 challenge middleware, optional Kestrel HTTPS listener with SNI certificate selection. | `Core`, `Certificates`, `Dns`, `Microsoft.EntityFrameworkCore.Sqlite` |
 
 Dependency direction: `Host → {Core, Certificates, Dns}`, `Functions → {Core, Certificates,
 Dns}`, `Certificates → Core`, `Dns → Core`. `Core` references no other Ghost project — it
@@ -79,14 +86,24 @@ way around.
   one `DbContext` per operation via `IDbContextFactory`) → `ProxyConfigManager.Reload` maps
   rules through `HostRuleMapper` and calls YARP's `InMemoryConfigProvider.Update(...)`,
   which re-raises the config `ChangeToken` → YARP reloads **without a restart**.
-- **Control plane (certificates):** `POST /_ghost/certificates` (or the UI, later) →
-  `CertificateService.RequestAsync` persists a `Pending` row → a work item is published
+- **Control plane (certificates):** the `/certificates` UI page and `POST /_ghost/certificates`
+  → `CertificateService.RequestAsync` persists a `Pending` row → a work item is published
   (no-op in `HostedService`/`Disabled` modes; Service Bus in `AzureFunction` mode).
   Execution: `CertificateWorker` picks due certificates (`Pending`, expiring within
   `RenewalThresholdDays`, or stale `Renewing` after a crash) → claims one via a conditional
   `ExecuteUpdate` (safe across Host + Function) → `CertesCertificateIssuer` runs the ACME
   order (HTTP-01 via the Host's challenge middleware, or DNS-01 via `IDnsProvider`) → PFX
   is written by `FileCertificateStore` → row marked `Issued` (or `Failed` + error).
+- **Control plane (settings):** the `/settings` UI page CRUDs the single-row `AppSettings`
+  table via `SettingsService`. A null field means "inherit": consumers resolve
+  **DB override → appsettings/environment → code default** at the point of use
+  (`CertificateService` renewal threshold, `CertificateHostedService` reconcile interval,
+  `CertesCertificateIssuer` ACME server/directory/contact, `TechnitiumDnsProvider`
+  DNS-01 zone/TTL), so changes hot-apply without a restart. Secrets and startup-only
+  settings (execution mode, challenge type, TLS listener, storage paths, credentials)
+  stay configuration-driven; the settings page shows them read-only. Because the app
+  bootstraps with `EnsureCreated` (no migrations yet), the Host startup runs an explicit
+  `CREATE TABLE IF NOT EXISTS "AppSettings"` guard so existing databases pick up the table.
 - **TLS termination:** when `Certificates:Tls:Enabled`, Kestrel listens on
   `Certificates:Tls:Port` with `ServerCertificateSelector` backed by `SniCertificateSelector`
   — a snapshot of the cert store refreshed on a timer (and rate-limited on misses), so newly
@@ -170,3 +187,21 @@ Record significant decisions here (date, decision, rationale).
   (per-handshake SNI callback) reading from `SniCertificateSelector`, a snapshot of
   `FileCertificateStore.LoadAllAsync()` refreshed on a timer + rate-limited on misses.
   PFX files are stored per hostname under `Certificates:Storage:CertificateDirectory`.
+- **2026-12-18** — The management UI exposes **full CRUD**: host rules (add/edit/enable-disable/
+  delete at `/`), certificates (request/renew/delete at `/certificates`), and settings
+  (edit/clear at `/settings`). `HostRuleService.UpdateAsync` + `PUT /_ghost/rules/{id}` back
+  the host-rule edit; certificates reuse `RequestAsync` for both create and renew (it resets a
+  non-pending row to `Pending`), publishing an `Issue` work item either way.
+- **2026-12-18** — Runtime settings are a **single-row `AppSettings` table** (Core) with nullable
+  override fields; a null field means "inherit". Precedence is **DB override → appsettings/env →
+  code default**, resolved at the point of use by `SettingsService.GetOverridesAsync()` callers
+  (`CertificateService`, `CertificateHostedService`, `CertesCertificateIssuer`,
+  `TechnitiumDnsProvider`), so edits hot-apply. Secrets (Service Bus connection string, DNS
+  token/user/password, PFX password) and startup-only settings (execution mode, challenge type,
+  TLS listener, storage paths, account-key path) deliberately stay configuration-driven and are
+  shown read-only on the settings page. `AcmeServer` moved to Core so the settings entity can
+  reference it without the Certificates project.
+- **2026-12-18** — Schema evolution stays on **`EnsureCreated` + an explicit guard** for now
+  (no EF migrations yet): the Host runs `CREATE TABLE IF NOT EXISTS "AppSettings"` at startup so
+  pre-existing databases pick up new tables. The raw SQL mirrors `GhostProxyDbContext` and must
+  be kept in sync manually; revisit when moving to migrations.
