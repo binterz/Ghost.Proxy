@@ -53,8 +53,8 @@ else
                     <td>@FormatDate(certificate.ExpiresAt)</td>
                     <td class="muted error-cell" title="@certificate.LastError">@Truncate(certificate.LastError)</td>
                     <td class="actions-col">
-                        <button type="button" class="small" disabled="@isBusy || IsInFlight(certificate.Status)" @onclick="() => RenewAsync(certificate)">
-                            Renew
+                        <button type="button" class="small" disabled="@isBusy" @onclick="() => RetryAsync(certificate)">
+                            @(certificate.Status == CertificateStatus.Issued ? "Renew" : "Retry")
                         </button>
                         <button type="button" class="small danger" disabled="@isBusy" @onclick="() => DeleteAsync(certificate)">
                             Delete
@@ -133,20 +133,25 @@ else
         }
     }
 
-    private async Task RenewAsync(ManagedCertificate certificate)
+    private async Task RetryAsync(ManagedCertificate certificate)
     {
         isBusy = true;
         errorMessage = null;
         try
         {
-            var renewed = await Service.RequestAsync(certificate.Hostname);
-            await PublishIssueAsync(renewed.Id);
+            if (!await Service.ForceRetryAsync(certificate.Id))
+            {
+                errorMessage = $"Certificate '{certificate.Hostname}' is already being processed.";
+                return;
+            }
+
+            await PublishIssueAsync(certificate.Id);
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Failed to renew certificate {Hostname}.", certificate.Hostname);
-            errorMessage = $"Failed to renew certificate: {ex.Message}";
+            Logger.LogError(ex, "Failed to retry certificate {Hostname}.", certificate.Hostname);
+            errorMessage = $"Failed to retry certificate: {ex.Message}";
         }
         finally
         {
@@ -176,9 +181,6 @@ else
 
     private Task PublishIssueAsync(Guid certificateId) =>
         Publisher.PublishAsync(new CertificateWorkItem(CertificateWorkActions.Issue, certificateId, DateTimeOffset.UtcNow));
-
-    private static bool IsInFlight(CertificateStatus status) =>
-        status is CertificateStatus.Pending or CertificateStatus.Renewing;
 
     private static string StatusBadgeClass(CertificateStatus status) => status switch
     {

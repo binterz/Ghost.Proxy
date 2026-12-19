@@ -16,9 +16,9 @@ add or update this file instead.
 > (HTTP-01 + DNS-01, HostedService and Azure Function execution modes, Kestrel SNI TLS
 > termination), and **Serilog structured logging** (console + optional Seq sink via
 > `services/seq/`). `dotnet build` / `dotnet test` / `dotnet format` are green. The Technitium
-> provider and the full ACME flow are built from documented APIs but not yet exercised
-> against live servers — see `docs/agent/tasks.md`. Keep this file current; stale guidance
-> is worse than none.
+> provider and ACME flow are verified against a live Technitium server and Let's Encrypt
+> staging; full DNS-01 issuance additionally requires public DNS delegation for the challenge
+> zone — see `docs/agent/tasks.md`. Keep this file current; stale guidance is worse than none.
 
 ## Project overview
 

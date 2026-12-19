@@ -381,6 +381,80 @@ public class CertificateServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task ForceRetry_Failed_ResetsToPendingAndClearsError()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+        await service.MarkFailedAsync(certificate.Id, "boom");
+
+        Assert.True(await service.ForceRetryAsync(certificate.Id));
+
+        var updated = await service.GetAsync(certificate.Id);
+        Assert.Equal(CertificateStatus.Pending, updated!.Status);
+        Assert.Null(updated.LastError);
+    }
+
+    [Fact]
+    public async Task ForceRetry_Issued_ResetsToPending()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+        await service.MarkIssuedAsync(certificate.Id, DateTime.UtcNow.AddDays(90), "SERIAL");
+
+        Assert.True(await service.ForceRetryAsync(certificate.Id));
+
+        var updated = await service.GetAsync(certificate.Id);
+        Assert.Equal(CertificateStatus.Pending, updated!.Status);
+    }
+
+    [Fact]
+    public async Task ForceRetry_FreshRenewing_IsRefused()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+        Assert.True(await service.TryMarkRenewingAsync(certificate.Id));
+
+        Assert.False(await service.ForceRetryAsync(certificate.Id));
+
+        var updated = await service.GetAsync(certificate.Id);
+        Assert.Equal(CertificateStatus.Renewing, updated!.Status);
+    }
+
+    [Fact]
+    public async Task ForceRetry_StaleRenewing_ResetsToPending()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+        Assert.True(await service.TryMarkRenewingAsync(certificate.Id));
+        AgeUpdatedAt(certificate.Id, TimeSpan.FromMinutes(30));
+
+        Assert.True(await service.ForceRetryAsync(certificate.Id));
+
+        var updated = await service.GetAsync(certificate.Id);
+        Assert.Equal(CertificateStatus.Pending, updated!.Status);
+    }
+
+    [Fact]
+    public async Task ForceRetry_Pending_IsRefused()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+
+        Assert.False(await service.ForceRetryAsync(certificate.Id));
+
+        var updated = await service.GetAsync(certificate.Id);
+        Assert.Equal(CertificateStatus.Pending, updated!.Status);
+    }
+
+    [Fact]
+    public async Task ForceRetry_UnknownId_ReturnsFalse()
+    {
+        var service = CreateService();
+
+        Assert.False(await service.ForceRetryAsync(Guid.NewGuid()));
+    }
+
+    [Fact]
     public async Task MarkIssued_SetsFieldsAndClearsError()
     {
         var service = CreateService();
@@ -421,6 +495,14 @@ public class CertificateServiceTests : IDisposable
         Assert.Contains("example.com", _store.Deleted);
         Assert.Null(await service.GetAsync(certificate.Id));
         Assert.False(await service.DeleteAsync(certificate.Id));
+    }
+
+    private void AgeUpdatedAt(Guid id, TimeSpan age)
+    {
+        using var db = _factory.CreateDbContext();
+        var certificate = db.ManagedCertificates.Single(c => c.Id == id);
+        certificate.UpdatedAt = DateTime.UtcNow.Subtract(age);
+        db.SaveChanges();
     }
 
     private CertificateService CreateService() =>

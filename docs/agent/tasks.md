@@ -52,13 +52,22 @@ you finish or discover work.
       (localhost-only dev instance, overridable host ports, `ghost-proxy`-prefixed names);
       `System.Text.Json` pinned to 11.0.1 (transitive 11.0.0 is vulnerable). Build + tests +
       format green; verified end-to-end in Docker — structured events land in Seq.
+- [x] **ACME failure diagnostics:** terminal-authorization errors now carry the CA's reason from
+      the challenge resource (`Certes` drops the ACME error object on `Authorization`); the
+      DNS-01 handler logs the challenge record name it writes/removes (TXT value at Debug).
+- [x] **Forced certificate retry:** status-aware certificates-page action (Renew/Retry) +
+      `CertificateService.ForceRetryAsync` + `POST /_ghost/certificates/{id}/retry` — resets
+      `Failed` / `Issued` / stale-`Renewing` rows to `Pending` and re-publishes the work item;
+      in-progress issuance refused. Build + tests + format green.
 
 ## Next
 
-- Verify the Technitium provider against a real Technitium server (API shape is
-  implemented from the official APIDOCS.md but not yet exercised end-to-end).
-- Verify the full ACME flow against Let's Encrypt **staging** (needs public DNS /
-  reachable HTTP for the challenge — blocked in this sandbox).
+- Verify the full ACME flow against Let's Encrypt **staging** — partially done 2026-12-19:
+  Technitium TXT add/delete verified against a **live server** (HTTP 200 during issuance
+  attempts) and the ACME order/authorization flow runs; issuance currently fails with
+  `No TXT record found` because the test zone is not **publicly delegated** (LE validates
+  from the internet). Blocked on public DNS — documented in README → Certificate issuance;
+  re-verify once the zone is publicly resolvable.
 - Run the Functions project against a real (or emulator) Service Bus queue and a shared
   SQLite DB + cert directory with the Host; confirm work-item round-trip.
 - Verify HTTPS termination end-to-end (issue a cert for a local hostname, confirm Kestrel
@@ -70,6 +79,9 @@ you finish or discover work.
 
 - Container healthcheck: add a `/healthz` endpoint to the Host and wire it into
   `compose.yaml` (the runtime image has no curl/wget, so a healthcheck needs an endpoint).
+- Persist ASP.NET **Data Protection keys** in Docker (currently ephemeral under
+  `/app/.aspnet/DataProtection-Keys` — antiforgery tokens invalidate across recreations;
+  surface a `/data`-backed key directory).
 - Revisit containerizing the Functions executor if/when the upstream `dotnet-isolated`
   image ships an arm64 manifest (or provide an amd64-only compose profile for x86 hosts).
 - Additional DNS providers beyond Technitium.

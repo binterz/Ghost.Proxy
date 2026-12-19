@@ -6,9 +6,9 @@ How Ghost.Proxy is structured.
 > **Blazor Server management UI** (full CRUD: host rules, certificates, database-backed
 > settings) + **certificates subsystem** (ACME issuance/renewal with HTTP-01 & DNS-01,
 > HostedService and Azure Function execution modes, Kestrel SNI TLS termination) are
-> implemented. The Technitium DNS provider and the full ACME flow are built from
-> documented APIs but **not yet exercised against live servers** (sandbox limits) — see
-> `tasks.md` → Next.
+> implemented. The Technitium DNS provider and ACME flow are **verified against a live
+> Technitium server + Let's Encrypt staging**; full DNS-01 issuance is pending public DNS
+> delegation for the challenge zone — see `tasks.md` → Next.
 
 ## Current state
 
@@ -92,7 +92,9 @@ way around.
 - **Control plane (certificates):** the `/certificates` UI page and `POST /_ghost/certificates`
   → `CertificateService.RequestAsync` persists a `Pending` row → a work item is published
   (dispatched in-process in `HostedService` mode, via Service Bus in `AzureFunction` mode,
-  ignored in `Disabled` mode).
+  ignored in `Disabled` mode). The page's **Retry** action and `POST /_ghost/certificates/{id}/retry`
+  → `ForceRetryAsync` reset a `Failed`, `Issued` or stale-`Renewing` row to `Pending` and publish
+  the same work item; genuinely in-progress issuance is refused.
   Execution: `CertificateWorker` picks due certificates (`Pending`, expiring within
   `RenewalThresholdDays`, or stale `Renewing` after a crash) → claims one via a conditional
   `ExecuteUpdate` (safe across Host + Function) → `CertesCertificateIssuer` runs the ACME
@@ -251,3 +253,9 @@ Record significant decisions here (date, decision, rationale).
   `TryMarkRenewing` claim. The reconcile loop stays as the renewal backstop. Worker logging
   filled in around this: loop start (with configured interval), per-certificate "processing"
   line, issued/failed (existing), idle/contended passes at Debug.
+- **2026-12-19** — **Forced certificate retry** (`ForceRetryAsync` + `POST /_ghost/certificates/{id}/retry`):
+  the certificates-page action became status-aware (Renew for `Issued`, Retry otherwise) and no
+  longer disables itself mid-flight. Force-reset is allowed for `Failed`, `Issued` and **stale**
+  `Renewing` rows (orphaned by a crash — same `ValidationTimeoutMinutes + 5` threshold as the due
+  predicate, shared via `StaleRenewingBefore`); fresh `Pending`/`Renewing` is refused (would risk
+  duplicate issuance). `Failed` remains excluded from the reconcile due set — manual retry only.

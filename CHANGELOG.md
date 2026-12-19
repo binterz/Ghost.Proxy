@@ -10,14 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > release will formalise them. Every change since must add an entry under **Unreleased**
 > (see `AGENTS.md` → Development workflow).
 
-**Current state (2026-12-19):** solution builds green, 75 unit tests pass, `dotnet format`
+**Current state (2026-12-19):** solution builds green, 81 unit tests pass, `dotnet format`
 clean. The management UI offers full CRUD for host rules, certificates and database-backed
-settings (hot-applied). Logging runs through Serilog (console + optional Seq sink). A Docker
-Compose stack runs the Host in a single container with a persistent `/data` volume (verified
-end-to-end), with an optional Seq log server fragment (also verified: structured events land
-in Seq). The Technitium provider and the full ACME flow are built from documented APIs but not
-yet exercised against live servers; the management UI has no authentication yet; schema
-bootstraps with `EnsureCreated` (no EF migrations yet).
+settings (hot-applied), plus forced certificate retry. Logging runs through Serilog (console +
+optional Seq sink). A Docker Compose stack runs the Host in a single container with a
+persistent `/data` volume (verified end-to-end), with an optional Seq log server fragment
+(also verified: structured events land in Seq). The Technitium provider and ACME flow are
+exercised against a live Technitium server + Let's Encrypt staging; full DNS-01 issuance is
+pending public DNS delegation for the challenge zone. The management UI has no authentication
+yet; schema bootstraps with `EnsureCreated` (no EF migrations yet).
 
 ## [Unreleased]
 
@@ -49,6 +50,12 @@ bootstraps with `EnsureCreated` (no EF migrations yet).
   Services and containers are named `ghost-proxy` / `ghost-proxy-seq` so they are
   unambiguous alongside other compose projects. Verified end-to-end: startup and rule-CRUD
   events with structured properties land in Seq.
+- **Forced certificate retry:** the certificates-page action is now status-aware (**Renew** for
+  issued certificates, **Retry** otherwise) and re-queues issuance via the new
+  `CertificateService.ForceRetryAsync`, exposed as `POST /_ghost/certificates/{id}/retry`. Unlike
+  the old Renew button it also resets **stale `Renewing`** rows (orphaned by a crash) instead of
+  disabling itself mid-flight; genuinely in-progress issuance is refused (409). `Failed` rows
+  still never auto-retry — the reconcile due set is unchanged.
 
 ### Changed
 
@@ -65,6 +72,9 @@ bootstraps with `EnsureCreated` (no EF migrations yet).
   now includes the CA's reason taken from the challenge resource (e.g. `NXDOMAIN` vs
   `Incorrect TXT record` — Certes' `Authorization` model drops the ACME error object), and
   the DNS-01 handler logs the challenge record name it writes/removes (TXT value at Debug).
+- **EF Core command logging is suppressed at the default level:** a Serilog override floors
+  `Microsoft.EntityFrameworkCore` at `Warning`, so console/Seq no longer fill with
+  `Executed DbCommand` traces from every reconcile pass.
 
 ### Security
 

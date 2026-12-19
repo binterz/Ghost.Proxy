@@ -13,7 +13,7 @@ In short: **YARP does the proxying; Ghost.Proxy is the control plane you operate
   path prefix → backend target) that hot-reload into YARP at runtime.
 - **Management UI** — nginxproxymanager/IIS-style admin panel with full CRUD:
   - `/` — host rules
-  - `/certificates` — request / renew / delete certificates, with status, expiry and errors
+  - `/certificates` — request / renew / retry / delete certificates, with status, expiry and errors
   - `/settings` — database-backed runtime settings with hot-apply overrides
 - **Automated certificates** — ACME issuance/renewal via Certes (Let's Encrypt staging by
   default, production or custom directory supported), HTTP-01 and DNS-01 challenges.
@@ -44,7 +44,9 @@ Full details in [`docs/agent/architecture.md`](docs/agent/architecture.md).
 ## Requirements
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (`dotnet --version` to confirm)
-- For DNS-01: a reachable Technitium DNS server (or another provider you wire up)
+- For DNS-01: a Technitium DNS server (or another provider you wire up) **and public DNS
+  delegation for the challenge zone** — Let's Encrypt validates from the internet (see
+  [Certificate issuance](#certificate-issuance))
 - For `AzureFunction` mode: an Azure Service Bus namespace + the Functions runtime
 
 ## Getting started
@@ -171,6 +173,11 @@ docker compose -f compose.yaml -f services/seq/compose.yaml up -d
 
 - The container runs as **non-root** (uid/gid 1001). Named volumes work out of the box; for
   **bind mounts** on Linux, `chown` the host directory to `1001:1001` first.
+- **Data Protection keys are ephemeral:** they live inside the container
+  (`/app/.aspnet/DataProtection-Keys`), not the `ghost-data` volume. After a rebuild or
+  recreate, a browser holding an older antiforgery cookie logs
+  `The antiforgery token could not be decrypted` once — harmless; the UI re-issues a token.
+  Persisting the keys across recreations is on the backlog.
 - Backup = back up the `ghost-data` volume (database + certificates):
   `docker run --rm -v ghost-proxy_ghost-data:/data -v "$PWD:/backup" alpine tar czf /backup/ghost-data.tgz -C /data .`
 - The optional **Azure Functions executor is not containerized**: the upstream
@@ -223,12 +230,16 @@ secrets — never commit them. For the container stack and how to apply environm
 | `Zone` | Optional DNS zone for TXT challenge records |
 | `TtlSeconds` | Optional TXT record TTL (0 omits it) |
 
+> The zone must be **publicly resolvable** for DNS-01 validation — the Technitium server itself
+> may stay private (see [Certificate issuance](#certificate-issuance)).
+
 ### Logging (Serilog)
 
 The Host logs through [Serilog](https://serilog.net): the console sink is always on, and a
-**Seq** sink is enabled when a server URL is set. Default levels: `Information` overall,
-`Warning` for `Microsoft.AspNetCore` (the former `Logging` appsettings section is superseded
-and removed — these defaults are now configured in code).
+**Seq** sink is enabled when a server URL is set. Default levels: `Information` overall;
+`Warning` for `Microsoft.AspNetCore` and `Microsoft.EntityFrameworkCore` (framework logs —
+including per-command SQL traces — are noisy at Information). The former `Logging` appsettings
+section is superseded and removed — these defaults are now configured in code.
 
 | Key | Default | Purpose |
 |-----|---------|---------|
@@ -266,6 +277,22 @@ instance — see [Docker → Optional: Seq log server](#optional-seq-log-server)
   `Ghost.Proxy.Functions` consumes them and runs the same issuance stack. Only **DNS-01**
   is supported in this mode (the Function cannot serve the Host's HTTP endpoint).
 
+Failed certificates are never retried automatically — re-queue them with **Retry** on the
+certificates page or `POST /_ghost/certificates/{id}/retry`. The same action re-queues an issued
+certificate early and recovers a `Renewing` row orphaned by a crash (once it is older than the
+validation timeout); while issuance is genuinely in progress it is refused.
+
+**DNS-01 requires public DNS.** Let's Encrypt validates challenges from the internet: the zone
+holding `_acme-challenge.<hostname>` must be **publicly resolvable** — delegated in the parent
+zone to an internet-reachable server that serves the same records. Your Technitium server can
+live on a private network (the Host only needs to reach its API), but without a public
+delegation, validation fails with `No TXT record found` even though the record write succeeds.
+Quick check — add any TXT record to the zone in Technitium, then resolve it publicly:
+
+```bash
+dig +short TXT <record-name> @8.8.8.8    # empty / NXDOMAIN ⇒ not publicly visible
+```
+
 To run the Functions executor, copy
 `src/Ghost.Proxy.Functions/local.settings.sample.json` to `local.settings.json`, fill in the
 Service Bus connection and queue, and point it at the **same** SQLite database and certificate
@@ -285,6 +312,7 @@ A minimal JSON API mirrors the UI (useful for scripting):
 | `DELETE /_ghost/rules/{id}` | Delete a rule |
 | `GET /_ghost/certificates` | List certificates |
 | `POST /_ghost/certificates` | Request a certificate (`hostname`) |
+| `POST /_ghost/certificates/{id}/retry` | Force-retry issuance (failed / stuck certificates) |
 | `DELETE /_ghost/certificates/{id}` | Delete a certificate (and its PFX) |
 
 ## Runtime settings (database-backed)
@@ -316,8 +344,10 @@ workflow live in [`AGENTS.md`](AGENTS.md) and [`docs/agent/`](docs/agent/).
 
 Pre-production:
 
-- The Technitium provider and the full ACME flow are built from documented APIs but **not yet
-  exercised against live servers**.
+- The Technitium provider and ACME flow are exercised against a **live Technitium server and
+  Let's Encrypt staging** (DNS-01 record writes + order/authorization polling work); full
+  issuance additionally requires **public DNS delegation** for the challenge zone (see
+  [Certificate issuance](#certificate-issuance)).
 - Single-node deployment; multi-node/HA is TBD.
 - The management UI has **no authentication/authorization** yet.
 - Schema bootstraps with EF Core `EnsureCreated` (+ a startup guard for the settings table);

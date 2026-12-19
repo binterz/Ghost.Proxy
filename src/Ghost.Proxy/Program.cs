@@ -21,6 +21,7 @@ builder.Host.UseSerilog((context, configuration) =>
     configuration
         .MinimumLevel.Information()
         .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Warning)
         .Enrich.FromLogContext()
         .Enrich.WithProperty("Application", "Ghost.Proxy")
         .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}");
@@ -169,6 +170,21 @@ app.MapPost("/_ghost/certificates", async (CertificateService service, ICertific
         ct);
 
     return Results.Created($"/_ghost/certificates/{certificate.Id}", certificate);
+});
+
+app.MapPost("/_ghost/certificates/{id:guid}/retry", async (CertificateService service, ICertificateWorkPublisher publisher, Guid id, CancellationToken ct) =>
+{
+    if (await service.GetAsync(id, ct) is null)
+        return Results.NotFound();
+
+    if (!await service.ForceRetryAsync(id, ct))
+        return Results.Conflict(new { error = "Certificate issuance is already in progress." });
+
+    await publisher.PublishAsync(
+        new CertificateWorkItem(CertificateWorkActions.Issue, id, DateTimeOffset.UtcNow),
+        ct);
+
+    return Results.NoContent();
 });
 
 app.MapDelete("/_ghost/certificates/{id:guid}", async (CertificateService service, Guid id, CancellationToken ct) =>

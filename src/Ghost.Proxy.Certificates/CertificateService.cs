@@ -77,6 +77,28 @@ public sealed class CertificateService
         return certificate;
     }
 
+    public async Task<bool> ForceRetryAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        var certificate = await db.ManagedCertificates.FirstOrDefaultAsync(c => c.Id == id, cancellationToken);
+        if (certificate is null)
+            return false;
+
+        var now = DateTime.UtcNow;
+        var inProgress = certificate.Status is CertificateStatus.Pending
+            || (certificate.Status == CertificateStatus.Renewing && certificate.UpdatedAt >= StaleRenewingBefore(now));
+        if (inProgress)
+            return false;
+
+        certificate.Status = CertificateStatus.Pending;
+        certificate.LastError = null;
+        certificate.UpdatedAt = now;
+        await db.SaveChangesAsync(cancellationToken);
+
+        _logger.LogInformation("Forced retry for certificate '{Hostname}' ({Id}).", certificate.Hostname, certificate.Id);
+        return true;
+    }
+
     public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
@@ -150,6 +172,9 @@ public sealed class CertificateService
                 .SetProperty(c => c.UpdatedAt, now), cancellationToken);
     }
 
+    private DateTime StaleRenewingBefore(DateTime now) =>
+        now.AddMinutes(-(Math.Max(1, _options.ValidationTimeoutMinutes) + 5));
+
     private async Task<Expression<Func<ManagedCertificate, bool>>> BuildDuePredicateAsync(CancellationToken cancellationToken)
     {
         var overrides = await _settings.GetOverridesAsync(cancellationToken);
@@ -157,7 +182,7 @@ public sealed class CertificateService
 
         var now = DateTime.UtcNow;
         var renewalThreshold = now.AddDays(Math.Max(0, renewalThresholdDays));
-        var staleRenewingBefore = now.AddMinutes(-(Math.Max(1, _options.ValidationTimeoutMinutes) + 5));
+        var staleRenewingBefore = StaleRenewingBefore(now);
 
         return c => c.Status == CertificateStatus.Pending
             || (c.Status == CertificateStatus.Issued && c.ExpiresAt != null && c.ExpiresAt <= renewalThreshold)
