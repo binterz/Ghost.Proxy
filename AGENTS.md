@@ -33,6 +33,8 @@ is being built and *why* before making changes.
 ```
 Ghost.Proxy/
 ├── AGENTS.md               # This file — agent instructions (source of truth)
+├── README.md               # Project overview + setup (for humans and agents)
+├── CHANGELOG.md            # Notable changes per milestone/release (keep current)
 ├── Ghost.Proxy.slnx        # .NET solution file (new XML solution format)
 ├── docs/
 │   └── agent/              # Supporting context for agents (see below)
@@ -98,6 +100,18 @@ dotnet format                  # apply formatting fixes
    considering a change done. Never assume a command works — run it.
 5. **Update docs.** If you change structure, conventions, or add a project, update the
    relevant `docs/agent/` file and this `AGENTS.md` in the same change.
+6. **Keep `README.md` current.** The root `README.md` is the public-facing overview and
+   setup guide — it **must be updated in the same change** whenever user-visible behaviour
+   or setup changes: features, management UI pages, configuration keys/defaults, execution
+   modes, API endpoints, runtime behaviour (e.g. hot-applied settings), or status/
+   limitations. Stale setup instructions are worse than none.
+7. **Keep `CHANGELOG.md` current.** Every user-visible change — features, fixes,
+   behavioural changes, config key changes, removals — gets an entry under
+   `## [Unreleased]` in the same change, using Keep a Changelog categories
+   (`Added` / `Changed` / `Fixed` / `Removed` / …), phrased for operators rather than
+   implementers. When a release is cut, date and version the Unreleased section (the
+   project is pre-1.0; see the header note in `CHANGELOG.md`). Purely internal refactors
+   that change no behaviour need no entry.
 
 ## Code style
 
