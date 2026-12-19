@@ -23,7 +23,7 @@ public class Dns01ChallengeHandlerTests
     public async Task Prepare_SetsAcmeChallengeTxtRecord()
     {
         var dns = new FakeDnsProvider();
-        var handler = new Dns01ChallengeHandler(dns);
+        var handler = new Dns01ChallengeHandler(dns, NullLogger<Dns01ChallengeHandler>.Instance);
 
         await handler.PrepareAsync(new AcmeChallengeInfo("example.com", "token", KeyAuthorization));
 
@@ -36,7 +36,7 @@ public class Dns01ChallengeHandlerTests
     public async Task Cleanup_DeletesTheTxtRecordItSet()
     {
         var dns = new FakeDnsProvider();
-        var handler = new Dns01ChallengeHandler(dns);
+        var handler = new Dns01ChallengeHandler(dns, NullLogger<Dns01ChallengeHandler>.Instance);
 
         await handler.CleanupAsync(new AcmeChallengeInfo("example.com", "token", KeyAuthorization));
 
@@ -48,7 +48,9 @@ public class Dns01ChallengeHandlerTests
     [Fact]
     public void ChallengeType_IsDns01()
     {
-        Assert.Equal(CertificateChallengeType.Dns01, new Dns01ChallengeHandler(new FakeDnsProvider()).ChallengeType);
+        Assert.Equal(
+            CertificateChallengeType.Dns01,
+            new Dns01ChallengeHandler(new FakeDnsProvider(), NullLogger<Dns01ChallengeHandler>.Instance).ChallengeType);
     }
 }
 
@@ -359,7 +361,8 @@ public class CertificateServiceTests : IDisposable
 
         Assert.Contains(await service.GetDueAsync(), c => c.Id == expiring.Id);
 
-        await new SettingsService(_factory).SaveAsync(new AppSettings { RenewalThresholdDays = 1 });
+        await new SettingsService(_factory, NullLogger<SettingsService>.Instance)
+            .SaveAsync(new AppSettings { RenewalThresholdDays = 1 });
 
         Assert.DoesNotContain(await service.GetDueAsync(), c => c.Id == expiring.Id);
     }
@@ -421,7 +424,9 @@ public class CertificateServiceTests : IDisposable
     }
 
     private CertificateService CreateService() =>
-        new(_factory, _store, Options.Create(_options), new SettingsService(_factory));
+        new(_factory, _store, Options.Create(_options),
+            new SettingsService(_factory, NullLogger<SettingsService>.Instance),
+            NullLogger<CertificateService>.Instance);
 }
 
 internal sealed class TestDbContextFactory(DbContextOptions<GhostProxyDbContext> options) : IDbContextFactory<GhostProxyDbContext>
@@ -548,7 +553,12 @@ public class CertificateWorkerTests
                 db.Database.EnsureCreated();
 
             var store = new FakeCertificateStore();
-            var service = new CertificateService(factory, store, Options.Create(new CertificateOptions()), new SettingsService(factory));
+            var service = new CertificateService(
+                factory,
+                store,
+                Options.Create(new CertificateOptions()),
+                new SettingsService(factory, NullLogger<SettingsService>.Instance),
+                NullLogger<CertificateService>.Instance);
             var issuer = new FakeCertificateIssuer();
             var worker = new CertificateWorker(
                 service,

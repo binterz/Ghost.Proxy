@@ -2,6 +2,7 @@ name: ghost-proxy
 
 services:
   ghost-proxy:
+    container_name: ghost-proxy
     build:
       context: .
       dockerfile: src/Ghost.Proxy/Dockerfile
@@ -35,6 +36,12 @@ services:
       Dns__Technitium__Password: "${TECHNITIUM_PASSWORD:-}"
       Dns__Technitium__Zone: "${TECHNITIUM_ZONE:-}"
       Dns__Technitium__TtlSeconds: "${TECHNITIUM_TTL_SECONDS:-0}"
+
+      # Seq structured logging — optional; empty means console logging only.
+      # Set SEQ_SERVER_URL for an external Seq, or use the bundled instance:
+      # docker compose -f compose.yaml -f services/seq/compose.yaml up -d
+      Serilog__Seq__ServerUrl: "${SEQ_SERVER_URL:-}"
+      Serilog__Seq__ApiKey: "${SEQ_API_KEY:-}"
     volumes:
       - ghost-data:/data
     restart: unless-stopped

@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @inject SettingsService Service
 @inject IConfiguration Configuration
+@inject ILogger<Settings> Logger
 
 <PageTitle>Settings &middot; Ghost.Proxy</PageTitle>
 
@@ -164,19 +165,28 @@ else
 
     private async Task LoadAsync()
     {
-        _overrides = await Service.GetOverridesAsync();
-        _certificateOptions = Configuration.GetSection(CertificateOptions.SectionName).Get<CertificateOptions>() ?? new CertificateOptions();
-        _technitiumOptions = Configuration.GetSection(TechnitiumOptions.SectionName).Get<TechnitiumOptions>() ?? new TechnitiumOptions();
+        errorMessage = null;
+        try
+        {
+            _overrides = await Service.GetOverridesAsync();
+            _certificateOptions = Configuration.GetSection(CertificateOptions.SectionName).Get<CertificateOptions>() ?? new CertificateOptions();
+            _technitiumOptions = Configuration.GetSection(TechnitiumOptions.SectionName).Get<TechnitiumOptions>() ?? new TechnitiumOptions();
 
-        renewalThreshold = _overrides?.RenewalThresholdDays?.ToString() ?? string.Empty;
-        reconcileInterval = _overrides?.ReconcileIntervalMinutes?.ToString() ?? string.Empty;
-        acmeServer = _overrides?.AcmeServer?.ToString() ?? string.Empty;
-        acmeDirectoryUrl = _overrides?.AcmeDirectoryUrl ?? string.Empty;
-        acmeContactEmail = _overrides?.AcmeContactEmail ?? string.Empty;
-        dns01Zone = _overrides?.Dns01Zone ?? string.Empty;
-        dns01Ttl = _overrides?.Dns01TtlSeconds?.ToString() ?? string.Empty;
+            renewalThreshold = _overrides?.RenewalThresholdDays?.ToString() ?? string.Empty;
+            reconcileInterval = _overrides?.ReconcileIntervalMinutes?.ToString() ?? string.Empty;
+            acmeServer = _overrides?.AcmeServer?.ToString() ?? string.Empty;
+            acmeDirectoryUrl = _overrides?.AcmeDirectoryUrl ?? string.Empty;
+            acmeContactEmail = _overrides?.AcmeContactEmail ?? string.Empty;
+            dns01Zone = _overrides?.Dns01Zone ?? string.Empty;
+            dns01Ttl = _overrides?.Dns01TtlSeconds?.ToString() ?? string.Empty;
 
-        isLoaded = true;
+            isLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to load settings.");
+            errorMessage = $"Failed to load settings: {ex.Message}";
+        }
     }
 
     private async Task SaveAsync()
@@ -231,6 +241,7 @@ else
         }
         catch (Exception ex)
         {
+            Logger.LogError(ex, "Failed to save settings.");
             errorMessage = $"Failed to save settings: {ex.Message}";
         }
         finally
@@ -252,6 +263,7 @@ else
         }
         catch (Exception ex)
         {
+            Logger.LogError(ex, "Failed to clear settings overrides.");
             errorMessage = $"Failed to clear overrides: {ex.Message}";
         }
         finally

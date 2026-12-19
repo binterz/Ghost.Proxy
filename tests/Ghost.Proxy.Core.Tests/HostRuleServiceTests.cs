@@ -2,6 +2,7 @@ using Ghost.Proxy.Core.HostRules;
 using Ghost.Proxy.Core.Persistence;
 using Ghost.Proxy.Core.Proxying;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Yarp.ReverseProxy.Configuration;
 
 namespace Ghost.Proxy.Core.Tests;
@@ -10,7 +11,7 @@ public class HostRuleServiceTests : IDisposable
 {
     private readonly string _dbPath;
     private readonly TestDbContextFactory _factory;
-    private readonly ProxyConfigManager _configManager = new();
+    private readonly ProxyConfigManager _configManager = new(NullLogger<ProxyConfigManager>.Instance);
     private readonly HostRuleService _service;
 
     public HostRuleServiceTests()
@@ -24,7 +25,7 @@ public class HostRuleServiceTests : IDisposable
         using var db = _factory.CreateDbContext();
         db.Database.EnsureCreated();
 
-        _service = new HostRuleService(_factory, _configManager);
+        _service = new HostRuleService(_factory, _configManager, NullLogger<HostRuleService>.Instance);
     }
 
     public void Dispose() => TestDatabase.Delete(_dbPath);

@@ -46,6 +46,12 @@ you finish or discover work.
       DNS-01 zone/TTL **hot-apply**; secrets + startup-only settings stay in config and are
       shown read-only. `EnsureCreated` + `CREATE TABLE IF NOT EXISTS` guard keeps existing DBs
       upgradeable. Build + tests + format green; verified end-to-end against a pre-existing DB.
+- [x] **Serilog structured logging + optional Seq:** `UseSerilog` in the composition root
+      (console sink + conditional Seq sink); `ILogger<T>` through the rule/settings/certificate
+      services, HTTP-01 middleware and UI pages; `services/seq/compose.yaml` opt-in fragment
+      (localhost-only dev instance, overridable host ports, `ghost-proxy`-prefixed names);
+      `System.Text.Json` pinned to 11.0.1 (transitive 11.0.0 is vulnerable). Build + tests +
+      format green; verified end-to-end in Docker — structured events land in Seq.
 
 ## Next
 
@@ -73,6 +79,11 @@ you finish or discover work.
   currently requested explicitly and independent of host rules).
 - Multi-node / HA (only if a real need arises).
 - Polish: input validation, authn/z on the management UI, audit logging.
+- Harden the bundled Seq fragment for anything beyond localhost (API key / authentication,
+  TLS), or drop it in favour of `SEQ_SERVER_URL` against a managed instance.
+- Observability follow-ups (candidates, not started): OpenTelemetry exporter for
+  metrics/traces against a self-hosted stack (e.g. Grafana/Prometheus), request correlation
+  IDs flowing through YARP, and the `/healthz` endpoint listed above.
 - More DB-backed settings (e.g. per-rule advanced options: timeouts, headers, load
   balancing) as the domain grows.
 

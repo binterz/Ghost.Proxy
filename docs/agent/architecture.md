@@ -22,13 +22,16 @@ managed hostnames via Kestrel SNI using issued certificates. Runtime-tunable set
 are stored in the database (`AppSettings` table) and hot-applied; startup-only settings
 and secrets stay in appsettings/environment. Certificate issuance runs either
 in-process (`HostedService` mode) or via a Service Bus-triggered Azure Function
-(`AzureFunction` mode), selected by configuration.
+(`AzureFunction` mode), selected by configuration. Logging runs through Serilog (console
+sink; optional Seq sink via the `services/seq` compose fragment).
 
 ## Layout
 
 ```
 Ghost.Proxy/
 ├── Ghost.Proxy.slnx
+├── services/                    # Optional sidecar compose fragments (merged with -f)
+│   └── seq/                     #   Seq log server (opt-in structured-log sink)
 ├── src/
 │   ├── Ghost.Proxy/                 # Host (ASP.NET Core): YARP data plane + Blazor Server
 │   │   │                            #   management UI + composition root / DI wiring
@@ -65,11 +68,11 @@ Ghost.Proxy/
 
 | Project | Responsibility | References / packages |
 |---------|----------------|-----------------------|
-| `Ghost.Proxy.Core` | `HostRule` model; `HostRuleMapper` (rules → YARP `RouteConfig`/`ClusterConfig`); `ProxyConfigManager` (dynamic config via YARP's `InMemoryConfigProvider`); `HostRuleService` (CRUD + reload); EF Core `GhostProxyDbContext` + `AddGhostProxyPersistence`; `ManagedCertificate` domain; `AcmeServer` enum; `IDnsProvider` abstraction; `AppSettings` + `SettingsService` (DB-backed runtime settings overrides). | `Yarp.ReverseProxy`, `Microsoft.EntityFrameworkCore(.Relational/.Sqlite)` |
+| `Ghost.Proxy.Core` | `HostRule` model; `HostRuleMapper` (rules → YARP `RouteConfig`/`ClusterConfig`); `ProxyConfigManager` (dynamic config via YARP's `InMemoryConfigProvider`); `HostRuleService` (CRUD + reload); EF Core `GhostProxyDbContext` + `AddGhostProxyPersistence`; `ManagedCertificate` domain; `AcmeServer` enum; `IDnsProvider` abstraction; `AppSettings` + `SettingsService` (DB-backed runtime settings overrides). | `Yarp.ReverseProxy`, `Microsoft.EntityFrameworkCore(.Relational/.Sqlite)`, `Microsoft.Extensions.Logging.Abstractions` |
 | `Ghost.Proxy.Dns` | `IDnsProvider` implementations; **Technitium** first (bearer-token REST client, TXT set/delete), designed to be pluggable. | `Core`, `Microsoft.Extensions.Http` |
 | `Ghost.Proxy.Certificates` | ACME issuance/renewal via **Certes**: account-key persistence, order/authorization polling, HTTP-01 + DNS-01 challenge handlers (one abstraction, config-selected), `CertificateService` (CRUD + due/renewal state machine, live settings reads), `CertificateWorker`, `FileCertificateStore`, execution modes (`Disabled`/`HostedService`/`AzureFunction`), Service Bus work publisher, Kestrel SNI certificate selector. | `Core`, `Certes`, `Azure.Messaging.ServiceBus`, `Microsoft.Extensions.*` |
 | `Ghost.Proxy.Functions` | Azure Functions **isolated worker** app: Service Bus queue trigger processes `CertificateWorkItem`s through the same issuance stack as the Host. | `Core`, `Certificates`, `Dns`, `Microsoft.Azure.Functions.Worker(.Sdk/.Extensions.ServiceBus)` |
-| `Ghost.Proxy` (Host) | Composition root: hosts YARP, EF Core/SQLite, DI wiring, minimal management API (`/_ghost/rules`, `/_ghost/certificates`), Blazor Server management UI (host rules / certificates / settings pages), HTTP-01 challenge middleware, optional Kestrel HTTPS listener with SNI certificate selection. | `Core`, `Certificates`, `Dns`, `Microsoft.EntityFrameworkCore.Sqlite` |
+| `Ghost.Proxy` (Host) | Composition root: hosts YARP, EF Core/SQLite, DI wiring, minimal management API (`/_ghost/rules`, `/_ghost/certificates`), Blazor Server management UI (host rules / certificates / settings pages), HTTP-01 challenge middleware, optional Kestrel HTTPS listener with SNI certificate selection, Serilog logging bootstrap. | `Core`, `Certificates`, `Dns`, `Microsoft.EntityFrameworkCore.Sqlite`, `Serilog.AspNetCore`, `Serilog.Sinks.Seq`, `System.Text.Json` (pinned) |
 
 Dependency direction: `Host → {Core, Certificates, Dns}`, `Functions → {Core, Certificates,
 Dns}`, `Certificates → Core`, `Dns → Core`. `Core` references no other Ghost project — it
@@ -88,7 +91,8 @@ way around.
   which re-raises the config `ChangeToken` → YARP reloads **without a restart**.
 - **Control plane (certificates):** the `/certificates` UI page and `POST /_ghost/certificates`
   → `CertificateService.RequestAsync` persists a `Pending` row → a work item is published
-  (no-op in `HostedService`/`Disabled` modes; Service Bus in `AzureFunction` mode).
+  (dispatched in-process in `HostedService` mode, via Service Bus in `AzureFunction` mode,
+  ignored in `Disabled` mode).
   Execution: `CertificateWorker` picks due certificates (`Pending`, expiring within
   `RenewalThresholdDays`, or stale `Renewing` after a crash) → claims one via a conditional
   `ExecuteUpdate` (safe across Host + Function) → `CertesCertificateIssuer` runs the ACME
@@ -120,6 +124,10 @@ way around.
 | `Certes` | 4.1.0 | Certificates | ACME client (Let's Encrypt issuance/renewal) |
 | `Azure.Messaging.ServiceBus` | 7.20.1 | Certificates | Work-item publisher for `AzureFunction` mode |
 | `Microsoft.Azure.Functions.Worker` / `.Sdk` / `.Extensions.ServiceBus` | 2.1.0 / 2.0.5 / 5.24.0 | Functions | Isolated-worker runtime + Service Bus trigger |
+| `Serilog.AspNetCore` | 11.0.1 | Host | Serilog logging pipeline + `UseSerilog` host integration |
+| `Serilog.Sinks.Seq` | 9.2.0 | Host | Optional Seq sink (enabled by `Serilog:Seq:ServerUrl`) |
+| `System.Text.Json` | 11.0.1 | Host (pinned) | Direct pin overriding the vulnerable transitive 11.0.0 (CVE-2026-128145 / CVE-2026-136570) |
+| `Microsoft.Extensions.Logging.Abstractions` | 10.0.16 | Core, Certificates, Dns | `ILogger<T>` injection in services and middleware |
 | Technitium DNS client | hand-rolled | Dns | No official NuGet client exists; REST client per Technitium APIDOCS.md |
 
 ## Decision log
@@ -214,3 +222,32 @@ Record significant decisions here (date, decision, rationale).
   no arm64 manifest (verified 2026-12-19) and `AzureFunction` mode targets Azure anyway; deploy
   it to Azure or run it with Functions Core Tools against the same queue/DB. Verified:
   `docker compose build` + `up` serve the UI and create the DB in the volume.
+- **2026-12-19** — **Serilog** is the logging pipeline (`UseSerilog` in the composition root):
+  console sink always on; **Seq sink optional**, enabled by `Serilog:Seq:ServerUrl` (optional
+  `Serilog:Seq:ApiKey`). The appsettings `Logging` section is superseded and removed; its
+  defaults (Information overall, Warning for Microsoft.AspNetCore) are reproduced in code.
+  `ILogger<T>` is injected into the rule/settings/certificate services, the HTTP-01 challenge
+  middleware and the UI pages (failures are logged, not just shown). The Serilog chain resolved
+  a **vulnerable transitive `System.Text.Json` 11.0.0** (CVE-2026-128145 / CVE-2026-136570,
+  high-severity DoS) via `Microsoft.Extensions.DependencyModel` 11 — pinned **11.0.1** as a
+  direct Host reference to override it (build warning-free again).
+- **2026-12-19** — **Optional Seq via compose fragment merge** (`services/seq/compose.yaml`,
+  used with `-f`): opt-in without modifying the main stack; the fragment also supplies the
+  `Serilog__Seq__ServerUrl` environment merge (fragment value wins over the main file's
+  `SEQ_SERVER_URL` passthrough). The bundled instance is a localhost-only dev setup:
+  `SEQ_FIRSTRUN_NOAUTHENTICATION` (recent Seq images refuse to start without an admin
+  password or an explicit opt-out), open ingestion, and a single published port (UI + query
+  API) bound to 127.0.0.1, overridable via `SEQ_UI_PORT` (default 5341); the Host reaches Seq
+  in-network at `ghost-proxy-seq:5341` with no ingest port published. Services/containers are
+  named `ghost-proxy` /   `ghost-proxy-seq` (explicit `container_name`s) for unambiguous
+  identification. Verified:
+  `docker compose config` merge + live run — startup and rule-CRUD events with structured
+  properties land in Seq.
+- **2026-12-19** — **`HostedService` certificate mode dispatches immediately:** the mode's
+  `ICertificateWorkPublisher` is `LocalCertificateWorkPublisher` (was a no-op), which hands
+  work items straight to `CertificateWorker.ProcessWorkItemAsync` **fire-and-forget** —
+  issuance (ACME order + DNS propagation) can take minutes and must outlive the HTTP request
+  and its cancellation token. Double-processing is prevented by the existing conditional
+  `TryMarkRenewing` claim. The reconcile loop stays as the renewal backstop. Worker logging
+  filled in around this: loop start (with configured interval), per-certificate "processing"
+  line, issued/failed (existing), idle/contended passes at Debug.

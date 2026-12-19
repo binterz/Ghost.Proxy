@@ -40,7 +40,7 @@ public static class CertificateServiceCollectionExtensions
                 break;
 
             case CertificateExecutionMode.HostedService:
-                services.AddSingleton<ICertificateWorkPublisher, NullCertificateWorkPublisher>();
+                services.AddSingleton<ICertificateWorkPublisher, LocalCertificateWorkPublisher>();
                 services.AddHostedService<CertificateHostedService>();
                 break;
 

@@ -12,10 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Current state (2026-12-19):** solution builds green, 75 unit tests pass, `dotnet format`
 clean. The management UI offers full CRUD for host rules, certificates and database-backed
-settings (hot-applied). A Docker Compose stack runs the Host in a single container with a
-persistent `/data` volume (verified end-to-end). The Technitium provider and the full ACME
-flow are built from documented APIs but not yet exercised against live servers; the management
-UI has no authentication yet; schema bootstraps with `EnsureCreated` (no EF migrations yet).
+settings (hot-applied). Logging runs through Serilog (console + optional Seq sink). A Docker
+Compose stack runs the Host in a single container with a persistent `/data` volume (verified
+end-to-end), with an optional Seq log server fragment (also verified: structured events land
+in Seq). The Technitium provider and the full ACME flow are built from documented APIs but not
+yet exercised against live servers; the management UI has no authentication yet; schema
+bootstraps with `EnsureCreated` (no EF migrations yet).
 
 ## [Unreleased]
 
@@ -33,6 +35,42 @@ UI has no authentication yet; schema bootstraps with `EnsureCreated` (no EF migr
   `Section__Key` convention).
 - `CHANGELOG.md` (this file), with a workflow rule that it is kept current with every
   user-visible change.
+- **Serilog structured logging** for the Host: console sink always on; optional **Seq** sink
+  enabled by `Serilog:Seq:ServerUrl` (env `Serilog__Seq__ServerUrl`, optional
+  `Serilog:Seq:ApiKey`). `ILogger<T>` wired through the rule/settings/certificate services,
+  the HTTP-01 challenge middleware and the management UI pages (failures are logged, not just
+  shown in the UI); a startup summary line reports the effective certificate configuration.
+- **Optional Seq log server** — `services/seq/compose.yaml`, merged into the main stack with
+  `docker compose -f compose.yaml -f services/seq/compose.yaml up -d` (no changes to the main
+  file). Localhost-only dev instance: authentication disabled (`SEQ_FIRSTRUN_NOAUTHENTICATION`,
+  required by recent Seq images), ingestion open, logs persist in the `seq-data` volume. A single
+  host port (UI + query API) is published on 127.0.0.1, overridable via `SEQ_UI_PORT` (default
+  5341); the Host reaches Seq in-network (`ghost-proxy-seq:5341`) with no ingest port published.
+  Services and containers are named `ghost-proxy` / `ghost-proxy-seq` so they are
+  unambiguous alongside other compose projects. Verified end-to-end: startup and rule-CRUD
+  events with structured properties land in Seq.
+
+### Changed
+
+- Logging now runs through Serilog (`UseSerilog` in the composition root); the `Logging`
+  section was removed from `appsettings*.json` — its defaults (Information overall, Warning
+  for `Microsoft.AspNetCore`) are reproduced in code. Console output format changes accordingly.
+- **`HostedService` certificate mode processes requests immediately:** the in-process work
+  publisher now dispatches work items straight to `CertificateWorker` (fire-and-forget —
+  issuance can outlive the HTTP request) instead of being a no-op; the reconcile loop remains
+  the backstop for renewals. The worker now logs its start (with the configured interval),
+  each certificate it begins processing, and idle/contended passes (Debug), alongside the
+  existing issued/failed lines.
+- **ACME failure diagnostics:** when an authorization reaches a terminal status the exception
+  now includes the CA's reason taken from the challenge resource (e.g. `NXDOMAIN` vs
+  `Incorrect TXT record` — Certes' `Authorization` model drops the ACME error object), and
+  the DNS-01 handler logs the challenge record name it writes/removes (TXT value at Debug).
+
+### Security
+
+- Pinned `System.Text.Json` to **11.0.1** in the Host: the new Serilog dependency chain
+  resolved the vulnerable **11.0.0** transitively (CVE-2026-128145, CVE-2026-136570 — both
+  high-severity DoS). The direct reference overrides the transitive pick; build is warning-free.
 
 ## [0.2.0] - 2026-12-19
 

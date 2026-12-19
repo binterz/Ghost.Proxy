@@ -26,6 +26,10 @@ public sealed class CertificateHostedService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        _logger.LogInformation(
+            "Certificate reconciliation loop started (configured interval: {Minutes} minute(s)).",
+            _options.ReconcileIntervalMinutes);
+
         while (true)
         {
             try

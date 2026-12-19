@@ -3,6 +3,7 @@
 @inject CertificateService Service
 @inject ICertificateWorkPublisher Publisher
 @inject IOptions<CertificateOptions> Options
+@inject ILogger<Certificates> Logger
 
 <PageTitle>Certificates &middot; Ghost.Proxy</PageTitle>
 
@@ -94,6 +95,7 @@ else
         }
         catch (Exception ex)
         {
+            Logger.LogError(ex, "Failed to load certificates.");
             errorMessage = $"Failed to load certificates: {ex.Message}";
         }
     }
@@ -117,10 +119,12 @@ else
         }
         catch (ArgumentException ex)
         {
+            Logger.LogWarning("Invalid certificate request: {Message}", ex.Message);
             errorMessage = ex.Message;
         }
         catch (Exception ex)
         {
+            Logger.LogError(ex, "Failed to request certificate.");
             errorMessage = $"Failed to request certificate: {ex.Message}";
         }
         finally
@@ -141,6 +145,7 @@ else
         }
         catch (Exception ex)
         {
+            Logger.LogError(ex, "Failed to renew certificate {Hostname}.", certificate.Hostname);
             errorMessage = $"Failed to renew certificate: {ex.Message}";
         }
         finally
@@ -160,6 +165,7 @@ else
         }
         catch (Exception ex)
         {
+            Logger.LogError(ex, "Failed to delete certificate {Id}.", certificate.Id);
             errorMessage = $"Failed to delete certificate: {ex.Message}";
         }
         finally

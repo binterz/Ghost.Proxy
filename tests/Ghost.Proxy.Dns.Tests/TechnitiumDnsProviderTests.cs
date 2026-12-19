@@ -91,7 +91,7 @@ public class TechnitiumDnsProviderTests : IDisposable
             options.TtlSeconds = 60;
         });
 
-        await new SettingsService(_factory).SaveAsync(new AppSettings
+        await new SettingsService(_factory, NullLogger<SettingsService>.Instance).SaveAsync(new AppSettings
         {
             Dns01Zone = "override.example.com",
             Dns01TtlSeconds = 120,
@@ -214,7 +214,7 @@ public class TechnitiumDnsProviderTests : IDisposable
         return new TechnitiumDnsProvider(
             httpClient,
             Options.Create(options),
-            new SettingsService(_factory),
+            new SettingsService(_factory, NullLogger<SettingsService>.Instance),
             NullLogger<TechnitiumDnsProvider>.Instance);
     }
 

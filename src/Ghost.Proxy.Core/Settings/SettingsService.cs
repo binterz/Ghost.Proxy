@@ -1,9 +1,10 @@
 using Ghost.Proxy.Core.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace Ghost.Proxy.Core.Settings;
 
-public sealed class SettingsService(IDbContextFactory<GhostProxyDbContext> dbFactory)
+public sealed class SettingsService(IDbContextFactory<GhostProxyDbContext> dbFactory, ILogger<SettingsService> logger)
 {
     public async Task<AppSettings?> GetOverridesAsync(CancellationToken cancellationToken = default)
     {
@@ -29,6 +30,8 @@ public sealed class SettingsService(IDbContextFactory<GhostProxyDbContext> dbFac
             db.Entry(existing).CurrentValues.SetValues(settings);
 
         await db.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation("Application settings saved.");
         return settings;
     }
 
@@ -42,6 +45,8 @@ public sealed class SettingsService(IDbContextFactory<GhostProxyDbContext> dbFac
 
         db.AppSettings.Remove(existing);
         await db.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation("Application settings overrides cleared.");
         return true;
     }
 }

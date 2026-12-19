@@ -1,0 +1,39 @@
+# Optional: Seq structured-log server for the Ghost.Proxy stack.
+#
+# Enable by merging this file into the main stack (same project, same network):
+#
+#   docker compose -f compose.yaml -f services/seq/compose.yaml up -d
+#
+# Seq UI + query API: http://localhost:5341 (override the host port with SEQ_UI_PORT).
+# The Host ships logs to Seq over the container network (http://ghost-proxy-seq:5341);
+# no ingest port is published to the host.
+#
+# This instance is for local/development use: authentication is disabled
+# (SEQ_FIRSTRUN_NOAUTHENTICATION) and ingestion is open — the published port binds to
+# 127.0.0.1 only. Logs persist to the `seq-data` volume.
+# To ship logs to your own Seq instead, skip this file and set SEQ_SERVER_URL (and SEQ_API_KEY
+# if required) in .env — see README → Docker → Optional: Seq log server.
+
+services:
+  ghost-proxy-seq:
+    container_name: ghost-proxy-seq
+    image: datalust/seq:latest
+    environment:
+      ACCEPT_EULA: "Y"
+      # Recent Seq versions refuse to start without an admin password or an explicit
+      # auth opt-out; this instance is localhost-only, so opt out (no login prompt).
+      SEQ_FIRSTRUN_NOAUTHENTICATION: "true"
+    ports:
+      - "127.0.0.1:${SEQ_UI_PORT:-5341}:80"
+    volumes:
+      - seq-data:/data
+    restart: unless-stopped
+
+  # Merge point: points the Host at the Seq above, overriding the main file's passthrough.
+  ghost-proxy:
+    environment:
+      Serilog__Seq__ServerUrl: "http://ghost-proxy-seq:5341"
+      Serilog__Seq__ApiKey: "${SEQ_API_KEY:-}"
+
+volumes:
+  seq-data:

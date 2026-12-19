@@ -12,9 +12,10 @@ add or update this file instead.
 > **Status:** the solution is implemented through the certificates subsystem (8 projects
 > under `src/` and `tests/`): dynamic DB-backed host rules → YARP, the Blazor Server
 > management UI with **full CRUD** (host rules, certificates, and a database-backed
-> settings store with hot-apply overrides), and ACME certificate issuance/renewal
+> settings store with hot-apply overrides), ACME certificate issuance/renewal
 > (HTTP-01 + DNS-01, HostedService and Azure Function execution modes, Kestrel SNI TLS
-> termination). `dotnet build` / `dotnet test` / `dotnet format` are green. The Technitium
+> termination), and **Serilog structured logging** (console + optional Seq sink via
+> `services/seq/`). `dotnet build` / `dotnet test` / `dotnet format` are green. The Technitium
 > provider and the full ACME flow are built from documented APIs but not yet exercised
 > against live servers — see `docs/agent/tasks.md`. Keep this file current; stale guidance
 > is worse than none.
@@ -38,6 +39,8 @@ Ghost.Proxy/
 ├── compose.yaml            # Docker Compose stack (Host + ghost-data volume)
 ├── .env.example            # Docker environment variable template (copy to .env)
 ├── .dockerignore           # Build-context exclusions (secrets, DBs, certs, tests)
+├── services/               # Optional sidecar compose fragments (merged with -f)
+│   └── seq/                #   Seq log server (opt-in structured-log sink)
 ├── Ghost.Proxy.slnx        # .NET solution file (new XML solution format)
 ├── docs/
 │   └── agent/              # Supporting context for agents (see below)
@@ -148,3 +151,8 @@ Summary here; full detail in [`docs/agent/conventions.md`](docs/agent/convention
 - Prefer editing existing files over creating new ones.
 - Do not introduce comments explaining *what* code does unless asked; keep code
   self-explanatory and reserve comments for *why*.
+- **Docker hygiene:** operate only on the `ghost-proxy` compose project, and never run
+  destructive commands (`down -v`, volume/network/container pruning) without explicit
+  confirmation — a Docker host may run unrelated stacks that must not be touched.
+  Keep Ghost.Proxy service/container names `ghost-proxy`-prefixed so they never collide
+  with or get confused with them.

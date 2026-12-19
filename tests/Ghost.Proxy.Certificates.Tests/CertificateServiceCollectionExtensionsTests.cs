@@ -44,14 +44,14 @@ public class CertificateServiceCollectionExtensionsTests
     }
 
     [Fact]
-    public void Execution_HostedService_RegistersReconcilerAndNullPublisher()
+    public void Execution_HostedService_RegistersReconcilerAndLocalPublisher()
     {
         using var provider = BuildProvider(new Dictionary<string, string?>
         {
             ["Certificates:Mode"] = "HostedService",
         });
 
-        Assert.IsType<NullCertificateWorkPublisher>(provider.GetRequiredService<ICertificateWorkPublisher>());
+        Assert.IsType<LocalCertificateWorkPublisher>(provider.GetRequiredService<ICertificateWorkPublisher>());
         Assert.Contains(provider.GetServices<IHostedService>(), s => s is CertificateHostedService);
     }
 

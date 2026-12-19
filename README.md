@@ -25,6 +25,8 @@ In short: **YARP does the proxying; Ghost.Proxy is the control plane you operate
   selection from the issued-certificate store.
 - **SQLite persistence** — host rules, certificate records and settings in one embedded EF Core
   database; issued certificates stored as PFX files on disk.
+- **Structured logging** — Serilog with console output and an optional [Seq](https://datalust.co/seq)
+  sink (bundled as an opt-in compose fragment under `services/seq/`).
 
 ## Architecture
 
@@ -147,6 +149,24 @@ and take precedence over environment variables.
 For real deployments set `GHOST_HTTP_PORT=80` (required for HTTP-01 challenges) and map TLS
 via `GHOST_TLS_PORT=443` + `TLS_ENABLED=true`.
 
+### Optional: Seq log server
+
+Logs go to the console by default. To also ship them to [Seq](https://datalust.co/seq), merge
+the optional fragment — same project and network, the main stack file is untouched:
+
+```bash
+docker compose -f compose.yaml -f services/seq/compose.yaml up -d
+```
+
+- Seq UI + query API: **http://localhost:5341** — no login (the bundled instance is a
+  localhost-only dev setup: authentication disabled, ingestion open, port bound to 127.0.0.1).
+- The Host ships logs to Seq over the container network; no ingest port is published to the host.
+- The host port is overridable via `SEQ_UI_PORT` (default 5341) — pick a free port if something
+  else on the host already uses it.
+- Logs persist in the `seq-data` volume; stop with the same two `-f` flags and `down`.
+- To ship logs to **your own** Seq instead, skip the fragment and set `SEQ_SERVER_URL`
+  (plus `SEQ_API_KEY` if that instance requires it) in `.env`.
+
 ### Notes
 
 - The container runs as **non-root** (uid/gid 1001). Named volumes work out of the box; for
@@ -203,6 +223,21 @@ secrets — never commit them. For the container stack and how to apply environm
 | `Zone` | Optional DNS zone for TXT challenge records |
 | `TtlSeconds` | Optional TXT record TTL (0 omits it) |
 
+### Logging (Serilog)
+
+The Host logs through [Serilog](https://serilog.net): the console sink is always on, and a
+**Seq** sink is enabled when a server URL is set. Default levels: `Information` overall,
+`Warning` for `Microsoft.AspNetCore` (the former `Logging` appsettings section is superseded
+and removed — these defaults are now configured in code).
+
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `Serilog:Seq:ServerUrl` | *(empty)* | Seq server URL — when set, log events are also shipped there (env: `Serilog__Seq__ServerUrl`) |
+| `Serilog:Seq:ApiKey` | *(empty)* | Optional API key for Seq instances that require authenticated ingestion |
+
+Docker: set `SEQ_SERVER_URL` / `SEQ_API_KEY` in `.env` for an external Seq, or run the bundled
+instance — see [Docker → Optional: Seq log server](#optional-seq-log-server).
+
 ### Example
 
 ```jsonc
@@ -222,8 +257,11 @@ secrets — never commit them. For the container stack and how to apply environm
 ## Certificate issuance
 
 - **`Disabled`** — no executor runs; requests stay `Pending` (UI shows a notice).
-- **`HostedService`** — an in-process background worker reconciles due certificates.
-  HTTP-01 challenges are served by the Host itself (`/.well-known/acme-challenge/*`).
+- **`HostedService`** — an in-process background worker reconciles due certificates; new
+  requests are dispatched to the worker **immediately** (fire-and-forget — issuance can take
+  minutes with DNS-01). The reconcile loop (default every 10 minutes, tunable in Settings) is
+  the backstop for renewals. HTTP-01 challenges are served by the Host itself
+  (`/.well-known/acme-challenge/*`).
 - **`AzureFunction`** — the Host publishes work items to a Service Bus queue;
   `Ghost.Proxy.Functions` consumes them and runs the same issuance stack. Only **DNS-01**
   is supported in this mode (the Function cannot serve the Host's HTTP endpoint).

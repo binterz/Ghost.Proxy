@@ -29,7 +29,10 @@ public sealed class CertificateWorker
     {
         var due = await _service.GetDueAsync(cancellationToken);
         if (due.Count == 0)
+        {
+            _logger.LogDebug("Certificate reconciliation found no due certificates.");
             return;
+        }
 
         _logger.LogInformation("Certificate reconciliation found {Count} certificate(s) to process.", due.Count);
 
@@ -74,7 +77,12 @@ public sealed class CertificateWorker
     private async Task ProcessAsync(ManagedCertificate certificate, CancellationToken cancellationToken)
     {
         if (!await _service.TryMarkRenewingAsync(certificate.Id, cancellationToken))
+        {
+            _logger.LogDebug("Certificate '{Hostname}' was already claimed; skipping.", certificate.Hostname);
             return;
+        }
+
+        _logger.LogInformation("Processing certificate '{Hostname}' ({Id}).", certificate.Hostname, certificate.Id);
 
         try
         {

@@ -10,9 +10,31 @@ using Ghost.Proxy.Core.Proxying;
 using Ghost.Proxy.Dns.Technitium;
 using Ghost.Proxy.Middleware;
 using Microsoft.EntityFrameworkCore;
+using Serilog;
+using Serilog.Events;
 using Yarp.ReverseProxy.Configuration;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Host.UseSerilog((context, configuration) =>
+{
+    configuration
+        .MinimumLevel.Information()
+        .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+        .Enrich.FromLogContext()
+        .Enrich.WithProperty("Application", "Ghost.Proxy")
+        .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}");
+
+    // Optional Seq sink — enabled when Serilog:Seq:ServerUrl is set (see services/seq).
+    var seqServerUrl = context.Configuration["Serilog:Seq:ServerUrl"];
+    if (!string.IsNullOrWhiteSpace(seqServerUrl))
+    {
+        var apiKey = context.Configuration["Serilog:Seq:ApiKey"];
+        configuration.WriteTo.Seq(
+            seqServerUrl,
+            apiKey: string.IsNullOrWhiteSpace(apiKey) ? null : apiKey);
+    }
+});
 
 var connectionString = builder.Configuration.GetConnectionString("GhostProxy")
     ?? "Data Source=ghost-proxy.db";
@@ -64,6 +86,13 @@ if (certificateOptions.Tls.Enabled)
 
 var app = builder.Build();
 appServices = app.Services;
+
+app.Logger.LogInformation(
+    "Ghost.Proxy starting - certificate mode: {Mode}, challenge: {ChallengeType}, ACME server: {AcmeServer}, TLS termination: {Tls}.",
+    certificateOptions.Mode,
+    certificateOptions.Challenge.Type,
+    certificateOptions.Acme.Server,
+    certificateOptions.Tls.Enabled ? $"enabled on port {certificateOptions.Tls.Port}" : "disabled");
 
 await using (var scope = app.Services.CreateAsyncScope())
 {

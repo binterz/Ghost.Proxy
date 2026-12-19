@@ -4,6 +4,7 @@ using Ghost.Proxy.Core.Certificates;
 using Ghost.Proxy.Core.Persistence;
 using Ghost.Proxy.Core.Settings;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Ghost.Proxy.Certificates;
@@ -16,17 +17,20 @@ public sealed class CertificateService
     private readonly ICertificateStore _store;
     private readonly CertificateOptions _options;
     private readonly SettingsService _settings;
+    private readonly ILogger<CertificateService> _logger;
 
     public CertificateService(
         IDbContextFactory<GhostProxyDbContext> contextFactory,
         ICertificateStore store,
         IOptions<CertificateOptions> options,
-        SettingsService settings)
+        SettingsService settings,
+        ILogger<CertificateService> logger)
     {
         _contextFactory = contextFactory;
         _store = store;
         _options = options.Value;
         _settings = settings;
+        _logger = logger;
     }
 
     public async Task<IReadOnlyList<ManagedCertificate>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -50,6 +54,7 @@ public sealed class CertificateService
             throw new ArgumentException($"'{hostname}' is not a valid hostname.", nameof(hostname));
 
         var normalized = HostnameValidator.Normalize(hostname);
+        _logger.LogInformation("Certificate requested for '{Hostname}'.", normalized);
 
         await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
 
@@ -83,6 +88,8 @@ public sealed class CertificateService
         db.ManagedCertificates.Remove(certificate);
         await db.SaveChangesAsync(cancellationToken);
         await _store.DeleteAsync(certificate.Hostname, cancellationToken);
+
+        _logger.LogInformation("Certificate for '{Hostname}' deleted.", certificate.Hostname);
         return true;
     }
 

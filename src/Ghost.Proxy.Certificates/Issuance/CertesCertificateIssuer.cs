@@ -189,7 +189,7 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         try
         {
             await challenge.Validate();
-            await WaitForAuthorizationAsync(authorization, hostname, cancellationToken);
+            await WaitForAuthorizationAsync(authorization, challenge, hostname, cancellationToken);
         }
         finally
         {
@@ -205,7 +205,11 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         }
     }
 
-    private async Task WaitForAuthorizationAsync(IAuthorizationContext authorization, string hostname, CancellationToken cancellationToken)
+    private async Task WaitForAuthorizationAsync(
+        IAuthorizationContext authorization,
+        IChallengeContext challenge,
+        string hostname,
+        CancellationToken cancellationToken)
     {
         if (authorization is not IResourceContext<Authorization> resource)
             throw new InvalidOperationException("Authorization context does not support status polling.");
@@ -227,13 +231,34 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
                 case AuthorizationStatus.Deactivated:
                 case AuthorizationStatus.Expired:
                     throw new InvalidOperationException(
-                        $"Authorization for '{hostname}' reached terminal status '{current.Status}'.");
+                        $"Authorization for '{hostname}' reached terminal status '{current.Status}'{await DescribeChallengeErrorAsync(challenge)}");
             }
 
             if (DateTimeOffset.UtcNow >= deadline)
                 throw new TimeoutException($"Validation of '{hostname}' did not complete within {_options.ValidationTimeoutMinutes} minute(s).");
 
             await Task.Delay(pollInterval, cancellationToken);
+        }
+    }
+
+    // Certes' Authorization model drops the ACME error object, but the challenge resource
+    // still carries the server's reason (e.g. DNSNXDOMAIN vs Incorrect TXT record).
+    private static async Task<string> DescribeChallengeErrorAsync(IChallengeContext challenge)
+    {
+        try
+        {
+            if (challenge is not IResourceContext<Challenge> resource)
+                return string.Empty;
+
+            var error = (await resource.Resource()).Error;
+            var detail = string.IsNullOrWhiteSpace(error?.Detail) ? error?.Type : error?.Detail;
+
+            return string.IsNullOrWhiteSpace(detail) ? string.Empty : $": {detail}";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Best-effort diagnostics must never mask the terminal-status failure.
+            return string.Empty;
         }
     }
 

@@ -2,6 +2,7 @@ using Ghost.Proxy.Core.Certificates;
 using Ghost.Proxy.Core.Persistence;
 using Ghost.Proxy.Core.Settings;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Ghost.Proxy.Core.Tests;
 
@@ -22,7 +23,7 @@ public class SettingsServiceTests : IDisposable
         using var db = _factory.CreateDbContext();
         db.Database.EnsureCreated();
 
-        _service = new SettingsService(_factory);
+        _service = new SettingsService(_factory, NullLogger<SettingsService>.Instance);
     }
 
     public void Dispose() => TestDatabase.Delete(_dbPath);
