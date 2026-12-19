@@ -62,12 +62,110 @@ opens the management UI. The database and `certs/` directory are git-ignored.
 > YARP routes match on explicit hostnames, so the UI is unaffected by host rules unless a rule
 > targets the UI's own host.
 
+## Docker
+
+A `compose.yaml` runs the Host (management UI + proxy + certificate engine) in one container.
+All persistent state lives in the `ghost-data` volume, mounted at `/data`:
+
+| Path | Contents |
+|------|----------|
+| `/data/ghost-proxy.db` | SQLite database (host rules, certificates, settings) |
+| `/data/certs/` | Issued PFX files + ACME account key |
+
+### Quickstart
+
+```bash
+cp .env.example .env    # edit values; .env is git-ignored — keep secrets there
+docker compose up -d
+```
+
+The management UI is at **http://localhost:8080**. Follow logs with `docker compose logs -f`;
+stop with `docker compose down` (the volume persists across restarts).
+
+### Applying environment variables
+
+Configuration follows the standard .NET convention: `Section__SubSection__Key` (double
+underscores) maps to configuration paths — e.g. `Certificates__Acme__Server` sets
+`Certificates:Acme:Server`. Environment variables **override** `appsettings.json`. Three ways
+to apply them, in order of preference:
+
+1. **`.env` file** — `docker compose` reads `.env` from the project directory automatically
+   and substitutes values into `compose.yaml` (`${VARIABLE:-default}` syntax). Copy
+   `.env.example` and edit; never commit `.env`. (Or keep it outside the repo entirely — see
+   below.)
+2. **`compose.yaml`** — add/edit entries under the service's `environment:` mapping.
+3. **Shell or CLI** — `GHOST_HTTP_PORT=9090 docker compose up -d` (compose interpolates from
+   the shell environment), or `docker compose run -e KEY=VALUE ...` for one-off runs.
+
+#### Keeping the env file outside the repo (recommended for secrets)
+
+The env file does not have to live in the repository — useful if you don't want tools or
+agents with repo access to see your secrets. Point compose at it with `--env-file`:
+
+```bash
+install -d -m 700 ~/.config/ghost-proxy
+cp .env.example ~/.config/ghost-proxy/ghost-proxy.env
+chmod 600 ~/.config/ghost-proxy/ghost-proxy.env
+$EDITOR ~/.config/ghost-proxy/ghost-proxy.env   # fill in real values
+
+docker compose --env-file ~/.config/ghost-proxy/ghost-proxy.env up -d
+```
+
+Behaviour (verified with Docker Compose v5):
+
+- `--env-file` takes any path your shell can read and **replaces** the repo's `.env` for
+  interpolation — nothing secret needs to exist inside the repo.
+- Shell environment variables take precedence over `--env-file`, so this works too:
+  `set -a; source ~/.config/ghost-proxy/ghost-proxy.env; set +a; docker compose up -d`
+- Everything else (compose file, image, volumes) is unaffected — only the file location
+  changes. The flag is not persisted, so repeat `--env-file` on every compose invocation
+  (or wrap the commands in a shell alias/function).
+
+Example — DNS-01 challenges via Technitium with production ACME (put in `.env`):
+
+```bash
+CERTIFICATES_MODE=HostedService
+CERTIFICATES_CHALLENGE_TYPE=Dns01
+ACME_SERVER=LetsEncryptProduction
+ACME_CONTACT_EMAIL=ops@example.com
+TECHNITIUM_SERVER_URL=https://dns.example.com:5380
+TECHNITIUM_TOKEN=your-api-token
+TECHNITIUM_ZONE=example.com
+```
+
+Runtime-tunable values (renewal threshold, reconcile interval, ACME server, DNS-01 zone/TTL)
+can also be changed later in the **Settings** UI page — those edits are stored in the database
+and take precedence over environment variables.
+
+### Ports
+
+| Container port | Host mapping | Purpose |
+|----------------|--------------|---------|
+| 8080 | `${GHOST_HTTP_PORT:-8080}` | Management UI + proxied HTTP traffic |
+| 5443 | `${GHOST_TLS_PORT:-5443}` | TLS termination for managed hostnames (`TLS_ENABLED=true`) |
+
+For real deployments set `GHOST_HTTP_PORT=80` (required for HTTP-01 challenges) and map TLS
+via `GHOST_TLS_PORT=443` + `TLS_ENABLED=true`.
+
+### Notes
+
+- The container runs as **non-root** (uid/gid 1001). Named volumes work out of the box; for
+  **bind mounts** on Linux, `chown` the host directory to `1001:1001` first.
+- Backup = back up the `ghost-data` volume (database + certificates):
+  `docker run --rm -v ghost-proxy_ghost-data:/data -v "$PWD:/backup" alpine tar czf /backup/ghost-data.tgz -C /data .`
+- The optional **Azure Functions executor is not containerized**: the upstream
+  `dotnet-isolated` image has no arm64 manifest, and `AzureFunction` mode targets Azure anyway.
+  Deploy `Ghost.Proxy.Functions` to Azure (or run it locally with Functions Core Tools) and
+  point the Host at the same Service Bus queue (`SERVICE_BUS_CONNECTION`, `SERVICE_BUS_QUEUE`)
+  and database.
+
 ## Configuration
 
 Configuration is **BYO**: `appsettings.json`, environment variables, or Docker. The standard
 `__` double-underscore convention maps to sections, e.g. `Certificates__Mode=HostedService`.
 Keep secrets (connection strings, DNS tokens, PFX password) in environment variables or user
-secrets — never commit them.
+secrets — never commit them. For the container stack and how to apply environment variables
+(`.env`, `environment:`, shell), see the [Docker](#docker) section.
 
 ### Connection string
 

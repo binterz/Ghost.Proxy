@@ -17,3 +17,6 @@ local.settings.json
 # Certificate material (ACME account keys, issued PFX stores)
 certs/
 *.pfx
+
+# Docker environment files (compose reads .env; keep real values out of git)
+.env

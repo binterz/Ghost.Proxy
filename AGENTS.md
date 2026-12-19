@@ -35,6 +35,9 @@ Ghost.Proxy/
 ├── AGENTS.md               # This file — agent instructions (source of truth)
 ├── README.md               # Project overview + setup (for humans and agents)
 ├── CHANGELOG.md            # Notable changes per milestone/release (keep current)
+├── compose.yaml            # Docker Compose stack (Host + ghost-data volume)
+├── .env.example            # Docker environment variable template (copy to .env)
+├── .dockerignore           # Build-context exclusions (secrets, DBs, certs, tests)
 ├── Ghost.Proxy.slnx        # .NET solution file (new XML solution format)
 ├── docs/
 │   └── agent/              # Supporting context for agents (see below)
@@ -43,7 +46,7 @@ Ghost.Proxy/
 │       ├── conventions.md  # Coding style and patterns
 │       └── tasks.md        # Backlog / working agreements
 ├── src/
-│   ├── Ghost.Proxy/                 # Host: YARP data plane + Blazor Server UI + DI wiring
+│   ├── Ghost.Proxy/                 # Host: YARP data plane + Blazor Server UI + DI wiring + Dockerfile
 │   ├── Ghost.Proxy.Core/            # Domain, abstractions, EF Core, dynamic YARP config
 │   ├── Ghost.Proxy.Certificates/    # ACME cert lifecycle (Let's Encrypt + staging), DNS-01
 │   ├── Ghost.Proxy.Dns/             # DNS providers (Technitium first)
@@ -104,7 +107,8 @@ dotnet format                  # apply formatting fixes
    setup guide — it **must be updated in the same change** whenever user-visible behaviour
    or setup changes: features, management UI pages, configuration keys/defaults, execution
    modes, API endpoints, runtime behaviour (e.g. hot-applied settings), or status/
-   limitations. Stale setup instructions are worse than none.
+   limitations. Stale setup instructions are worse than none. Changes to configuration
+   keys, ports, or volumes must also be reflected in `compose.yaml` / `.env.example`.
 7. **Keep `CHANGELOG.md` current.** Every user-visible change — features, fixes,
    behavioural changes, config key changes, removals — gets an entry under
    `## [Unreleased]` in the same change, using Keep a Changelog categories

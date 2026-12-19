@@ -205,3 +205,12 @@ Record significant decisions here (date, decision, rationale).
   (no EF migrations yet): the Host runs `CREATE TABLE IF NOT EXISTS "AppSettings"` at startup so
   pre-existing databases pick up new tables. The raw SQL mirrors `GhostProxyDbContext` and must
   be kept in sync manually; revisit when moving to migrations.
+- **2026-12-19** — **Docker**: single Host image (multi-stage `sdk:10.0` → `aspnet:10.0`,
+  non-root uid/gid 1001 `ghost`) with **all persistent state under `/data`** (SQLite DB, PFX
+  store, ACME account key), mounted as the `ghost-data` named volume; HTTP on 8080, TLS
+  termination on 5443. Configuration is env-var driven (`Section__Key`); `.env` (git-ignored,
+  templated by `.env.example`) is the documented way to apply values via compose interpolation.
+  The **Functions executor is not containerized** — the upstream `dotnet-isolated:4` image has
+  no arm64 manifest (verified 2026-12-19) and `AzureFunction` mode targets Azure anyway; deploy
+  it to Azure or run it with Functions Core Tools against the same queue/DB. Verified:
+  `docker compose build` + `up` serve the UI and create the DB in the volume.

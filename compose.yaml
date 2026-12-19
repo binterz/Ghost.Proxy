@@ -1,0 +1,48 @@
+name: ghost-proxy
+
+services:
+  ghost-proxy:
+    build:
+      context: .
+      dockerfile: src/Ghost.Proxy/Dockerfile
+    image: ghost-proxy:latest
+    ports:
+      # host:container — HTTP (management UI + proxied traffic) and TLS termination.
+      - "${GHOST_HTTP_PORT:-8080}:8080"
+      - "${GHOST_TLS_PORT:-5443}:5443"
+    environment:
+      # All persistent state lives under /data (named volume below).
+      ConnectionStrings__GhostProxy: "Data Source=/data/ghost-proxy.db"
+      Certificates__Acme__AccountKeyPath: /data/certs/acme-account.key
+      Certificates__Storage__CertificateDirectory: /data/certs
+      Certificates__Tls__Port: "5443"
+
+      # Tunables — override via .env / environment (see .env.example).
+      Certificates__Mode: "${CERTIFICATES_MODE:-HostedService}"
+      Certificates__Challenge__Type: "${CERTIFICATES_CHALLENGE_TYPE:-Http01}"
+      Certificates__Acme__Server: "${ACME_SERVER:-LetsEncryptStaging}"
+      Certificates__Acme__ContactEmail: "${ACME_CONTACT_EMAIL:-}"
+      Certificates__Acme__DirectoryUrl: "${ACME_DIRECTORY_URL:-}"
+      Certificates__Storage__PfxPassword: "${PFX_PASSWORD:-}"
+      Certificates__Tls__Enabled: "${TLS_ENABLED:-false}"
+      Certificates__ServiceBus__ConnectionString: "${SERVICE_BUS_CONNECTION:-}"
+      Certificates__ServiceBus__QueueName: "${SERVICE_BUS_QUEUE:-certificate-work}"
+
+      # DNS-01 (Technitium) — required when Certificates__Challenge__Type=Dns01.
+      Dns__Technitium__ServerUrl: "${TECHNITIUM_SERVER_URL:-}"
+      Dns__Technitium__Token: "${TECHNITIUM_TOKEN:-}"
+      Dns__Technitium__User: "${TECHNITIUM_USER:-}"
+      Dns__Technitium__Password: "${TECHNITIUM_PASSWORD:-}"
+      Dns__Technitium__Zone: "${TECHNITIUM_ZONE:-}"
+      Dns__Technitium__TtlSeconds: "${TECHNITIUM_TTL_SECONDS:-0}"
+    volumes:
+      - ghost-data:/data
+    restart: unless-stopped
+
+# The Azure Functions executor is intentionally not part of this stack: the upstream
+# dotnet-isolated image has no arm64 manifest, and AzureFunction mode targets Azure.
+# Deploy Ghost.Proxy.Functions to Azure (or run it with Functions Core Tools) and point
+# the Host at the same Service Bus queue + database.
+
+volumes:
+  ghost-data:

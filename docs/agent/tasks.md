@@ -62,6 +62,10 @@ you finish or discover work.
 
 ## Later / ideas
 
+- Container healthcheck: add a `/healthz` endpoint to the Host and wire it into
+  `compose.yaml` (the runtime image has no curl/wget, so a healthcheck needs an endpoint).
+- Revisit containerizing the Functions executor if/when the upstream `dotnet-isolated`
+  image ships an arm64 manifest (or provide an amd64-only compose profile for x86 hosts).
 - Additional DNS providers beyond Technitium.
 - Timer-triggered reconciliation in the Functions executor (today, AzureFunction mode
   relies on the Host publishing `reconcile`/`issue` work items).

@@ -12,15 +12,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Current state (2026-12-19):** solution builds green, 75 unit tests pass, `dotnet format`
 clean. The management UI offers full CRUD for host rules, certificates and database-backed
-settings (hot-applied). The Technitium provider and the full ACME flow are built from
-documented APIs but not yet exercised against live servers; the management UI has no
-authentication yet; schema bootstraps with `EnsureCreated` (no EF migrations yet).
+settings (hot-applied). A Docker Compose stack runs the Host in a single container with a
+persistent `/data` volume (verified end-to-end). The Technitium provider and the full ACME
+flow are built from documented APIs but not yet exercised against live servers; the management
+UI has no authentication yet; schema bootstraps with `EnsureCreated` (no EF migrations yet).
 
 ## [Unreleased]
 
 ### Added
 
-- `README.md` — public-facing overview and setup guide.
+- **Docker support:** multi-stage `Dockerfile` for the Host (non-root uid 1001; all persistent
+  state — SQLite DB, PFX store, ACME account key — under `/data`), a `compose.yaml` stack with
+  a named `ghost-data` volume, `.env.example` documenting every variable, and `.dockerignore`.
+  Verified end-to-end: `docker compose up` serves the UI and creates the database in the volume.
+  The Azure Functions executor is not containerized (no arm64 manifest upstream; `AzureFunction`
+  mode targets Azure) — deploy it to Azure or run it with Functions Core Tools.
+- `README.md` — public-facing overview and setup guide, including a **Docker** section covering
+  the compose stack, volume layout, port mappings, and how to apply environment variables
+  (`.env`, an env file **outside the repo** via `--env-file`, `environment:`, or shell;
+  `Section__Key` convention).
 - `CHANGELOG.md` (this file), with a workflow rule that it is kept current with every
   user-visible change.
 
