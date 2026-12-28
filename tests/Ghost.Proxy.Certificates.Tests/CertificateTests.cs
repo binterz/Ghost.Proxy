@@ -6,6 +6,7 @@ using Ghost.Proxy.Certificates.ServiceBus;
 using Ghost.Proxy.Certificates.Storage;
 using Ghost.Proxy.Core.Certificates;
 using Ghost.Proxy.Core.Dns;
+using Ghost.Proxy.Core.Observability;
 using Ghost.Proxy.Core.Persistence;
 using Ghost.Proxy.Core.Settings;
 using Microsoft.EntityFrameworkCore;
@@ -260,6 +261,7 @@ public class CertificateServiceTests : IDisposable
     private readonly TestDbContextFactory _factory;
     private readonly FakeCertificateStore _store = new();
     private readonly CertificateOptions _options = new();
+    private readonly CertificateHistoryService _history;
 
     public CertificateServiceTests()
     {
@@ -269,6 +271,7 @@ public class CertificateServiceTests : IDisposable
             .Options;
 
         _factory = new TestDbContextFactory(options);
+        _history = new CertificateHistoryService(_factory, NullLogger<CertificateHistoryService>.Instance);
         using var db = _factory.CreateDbContext();
         db.Database.EnsureCreated();
     }
@@ -497,6 +500,62 @@ public class CertificateServiceTests : IDisposable
         Assert.False(await service.DeleteAsync(certificate.Id));
     }
 
+    [Fact]
+    public async Task Request_RecordsRequestedEvent()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+
+        var events = await _history.GetForCertificateAsync(certificate.Id);
+
+        var requested = Assert.Single(events, e => e.EventType == CertificateEventType.Requested);
+        Assert.Equal(certificate.Id, requested.CertificateId);
+        Assert.Equal("example.com", requested.Hostname);
+    }
+
+    [Fact]
+    public async Task Request_ReRequest_RecordsSecondRequestedEvent()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+        await service.MarkFailedAsync(certificate.Id, "boom");
+
+        var reRequested = await service.RequestAsync("example.com");
+
+        Assert.Equal(certificate.Id, reRequested.Id);
+        var events = await _history.GetForCertificateAsync(certificate.Id);
+        var requestedEvents = events.Where(e => e.EventType == CertificateEventType.Requested).ToList();
+        Assert.Equal(2, requestedEvents.Count);
+        Assert.Contains(requestedEvents, e => e.Message?.Contains("previously") == true);
+    }
+
+    [Fact]
+    public async Task ForceRetry_RecordsRetryForcedEvent()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+        await service.MarkFailedAsync(certificate.Id, "boom");
+
+        Assert.True(await service.ForceRetryAsync(certificate.Id));
+
+        var events = await _history.GetForCertificateAsync(certificate.Id);
+        Assert.Contains(events, e => e.EventType == CertificateEventType.RetryForced);
+    }
+
+    [Fact]
+    public async Task Delete_RecordsDeletedEventAndKeepsHistory()
+    {
+        var service = CreateService();
+        var certificate = await service.RequestAsync("example.com");
+
+        Assert.True(await service.DeleteAsync(certificate.Id));
+
+        Assert.Null(await service.GetAsync(certificate.Id));
+        var events = await _history.GetForCertificateAsync(certificate.Id);
+        Assert.Contains(events, e => e.EventType == CertificateEventType.Requested);
+        Assert.Contains(events, e => e.EventType == CertificateEventType.Deleted);
+    }
+
     private void AgeUpdatedAt(Guid id, TimeSpan age)
     {
         using var db = _factory.CreateDbContext();
@@ -508,6 +567,7 @@ public class CertificateServiceTests : IDisposable
     private CertificateService CreateService() =>
         new(_factory, _store, Options.Create(_options),
             new SettingsService(_factory, NullLogger<SettingsService>.Instance),
+            _history,
             NullLogger<CertificateService>.Instance);
 }
 
@@ -550,6 +610,50 @@ public class CertificateWorkerTests
         Assert.Equal(CertificateStatus.Failed, updated!.Status);
         Assert.Contains("dns exploded", updated.LastError);
         Assert.Empty(harness.Store.Saved);
+    }
+
+    [Fact]
+    public async Task Reconcile_RecordsProcessingAndIssuedEvents()
+    {
+        await using var harness = await TestHarness.CreateAsync();
+        var certificate = await harness.Service.RequestAsync("example.com");
+
+        await harness.Worker.ReconcileAsync(CancellationToken.None);
+
+        var events = await harness.History.GetForCertificateAsync(certificate.Id);
+        Assert.Contains(events, e => e.EventType == CertificateEventType.Requested);
+        Assert.Contains(events, e => e.EventType == CertificateEventType.Processing);
+        var issued = Assert.Single(events, e => e.EventType == CertificateEventType.Issued);
+        Assert.Contains("ABC123", issued.Message);
+    }
+
+    [Fact]
+    public async Task Reconcile_RecordsFailedEventWithError()
+    {
+        await using var harness = await TestHarness.CreateAsync();
+        var certificate = await harness.Service.RequestAsync("example.com");
+        harness.Issuer.Responder = _ => throw new InvalidOperationException("dns exploded");
+
+        await harness.Worker.ReconcileAsync(CancellationToken.None);
+
+        var events = await harness.History.GetForCertificateAsync(certificate.Id);
+        Assert.Contains(events, e => e.EventType == CertificateEventType.Processing);
+        var failed = Assert.Single(events, e => e.EventType == CertificateEventType.Failed);
+        Assert.Contains("dns exploded", failed.Message);
+    }
+
+    [Fact]
+    public async Task GetRecentAsync_ReturnsEventsNewestFirst()
+    {
+        await using var harness = await TestHarness.CreateAsync();
+        await harness.Service.RequestAsync("a.com");
+        await harness.Service.RequestAsync("b.com");
+
+        var recent = await harness.History.GetRecentAsync();
+
+        Assert.Equal(2, recent.Count);
+        for (var i = 1; i < recent.Count; i++)
+            Assert.True(recent[i - 1].Timestamp >= recent[i].Timestamp);
     }
 
     [Fact]
@@ -606,12 +710,13 @@ public class CertificateWorkerTests
     {
         private readonly string _dbPath;
 
-        private TestHarness(string dbPath, CertificateService service, FakeCertificateIssuer issuer, FakeCertificateStore store, CertificateWorker worker)
+        private TestHarness(string dbPath, CertificateService service, FakeCertificateIssuer issuer, FakeCertificateStore store, CertificateHistoryService history, CertificateWorker worker)
         {
             _dbPath = dbPath;
             Service = service;
             Issuer = issuer;
             Store = store;
+            History = history;
             Worker = worker;
         }
 
@@ -620,6 +725,8 @@ public class CertificateWorkerTests
         public FakeCertificateIssuer Issuer { get; }
 
         public FakeCertificateStore Store { get; }
+
+        public CertificateHistoryService History { get; }
 
         public CertificateWorker Worker { get; }
 
@@ -635,20 +742,24 @@ public class CertificateWorkerTests
                 db.Database.EnsureCreated();
 
             var store = new FakeCertificateStore();
+            var history = new CertificateHistoryService(factory, NullLogger<CertificateHistoryService>.Instance);
             var service = new CertificateService(
                 factory,
                 store,
                 Options.Create(new CertificateOptions()),
                 new SettingsService(factory, NullLogger<SettingsService>.Instance),
+                history,
                 NullLogger<CertificateService>.Instance);
             var issuer = new FakeCertificateIssuer();
             var worker = new CertificateWorker(
                 service,
                 issuer,
                 store,
-                NullLogger<CertificateWorker>.Instance);
+                history,
+                NullLogger<CertificateWorker>.Instance,
+                new GhostProxyMetrics());
 
-            return await Task.FromResult(new TestHarness(dbPath, service, issuer, store, worker));
+            return await Task.FromResult(new TestHarness(dbPath, service, issuer, store, history, worker));
         }
 
         public ValueTask DisposeAsync()

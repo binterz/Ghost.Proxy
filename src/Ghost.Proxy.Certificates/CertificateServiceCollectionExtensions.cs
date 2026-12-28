@@ -2,6 +2,7 @@ using Ghost.Proxy.Certificates.Hosting;
 using Ghost.Proxy.Certificates.Issuance;
 using Ghost.Proxy.Certificates.ServiceBus;
 using Ghost.Proxy.Certificates.Storage;
+using Ghost.Proxy.Core.Observability;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -18,8 +19,10 @@ public static class CertificateServiceCollectionExtensions
         services.AddSingleton<ICertificateIssuer, CertesCertificateIssuer>();
         services.AddSingleton<ICertificateStore, FileCertificateStore>();
         services.AddSingleton<IHttp01ChallengeStore, InMemoryHttp01ChallengeStore>();
+        services.AddSingleton<CertificateHistoryService>();
         services.AddSingleton<CertificateService>();
         services.AddSingleton<CertificateWorker>();
+        services.AddSingleton<GhostProxyMetrics>();
 
         if (options.Challenge.Type == CertificateChallengeType.Dns01)
             services.AddSingleton<IAcmeChallengeHandler, Dns01ChallengeHandler>();

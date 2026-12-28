@@ -5,11 +5,14 @@ using Ghost.Proxy.Certificates.Issuance;
 using Ghost.Proxy.Certificates.ServiceBus;
 using Ghost.Proxy.Core.Certificates;
 using Ghost.Proxy.Core.HostRules;
+using Ghost.Proxy.Core.Observability;
 using Ghost.Proxy.Core.Persistence;
 using Ghost.Proxy.Core.Proxying;
-using Ghost.Proxy.Dns.Technitium;
+using Ghost.Proxy.Dns;
 using Ghost.Proxy.Middleware;
 using Microsoft.EntityFrameworkCore;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Metrics;
 using Serilog;
 using Serilog.Events;
 using Yarp.ReverseProxy.Configuration;
@@ -37,10 +40,32 @@ builder.Host.UseSerilog((context, configuration) =>
     }
 });
 
-var connectionString = builder.Configuration.GetConnectionString("GhostProxy")
-    ?? "Data Source=ghost-proxy.db";
+// OpenTelemetry metrics — runtime/HTTP/ASP.NET Core instrumentation plus the app's own
+// meter. The OTLP exporter is opt-in: set Observability:Otlp:Endpoint (e.g. the bundled
+// collector at http://ghost-proxy-otelcol:4318) to push metrics; when unset the meters
+// are still collected but nothing is exported. See services/observability.
+var otlpEndpoint = builder.Configuration["Observability:Otlp:Endpoint"];
 
-builder.Services.AddGhostProxyPersistence(connectionString);
+builder.Services.AddOpenTelemetry()
+    .WithMetrics(metrics =>
+    {
+        metrics
+            .AddRuntimeInstrumentation()
+            .AddHttpClientInstrumentation()
+            .AddAspNetCoreInstrumentation()
+            .AddMeter(GhostProxyMetrics.MeterName);
+
+        if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+        {
+            metrics.AddOtlpExporter(options =>
+            {
+                options.Endpoint = new Uri(otlpEndpoint);
+                options.Protocol = OtlpExportProtocol.HttpProtobuf;
+            });
+        }
+    });
+
+builder.Services.AddGhostProxyPersistence(builder.Configuration);
 
 builder.Services.AddSingleton<ProxyConfigManager>();
 builder.Services.AddSingleton<IProxyConfigProvider>(sp =>
@@ -59,8 +84,7 @@ var certificateOptions = builder.Configuration
 builder.Services.AddGhostCertificateIssuance(builder.Configuration);
 builder.Services.AddGhostCertificateExecution(builder.Configuration);
 
-if (certificateOptions.Challenge.Type == CertificateChallengeType.Dns01)
-    builder.Services.AddGhostProxyTechnitiumDns(builder.Configuration);
+builder.Services.AddGhostProxyDns();
 
 if (certificateOptions.Tls.Enabled)
 {
@@ -99,11 +123,7 @@ await using (var scope = app.Services.CreateAsyncScope())
 {
     var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<GhostProxyDbContext>>();
     await using var db = await dbFactory.CreateDbContextAsync();
-    await db.Database.EnsureCreatedAsync();
-
-    // EnsureCreated is a no-op for databases that already exist, so tables added after
-    // the first release need an explicit guard to keep existing installs upgradeable.
-    await db.Database.ExecuteSqlRawAsync(Schema.AppSettingsTableSql);
+    await db.Database.MigrateAsync();
 
     var rules = await db.HostRules.AsNoTracking().ToListAsync();
     scope.ServiceProvider.GetRequiredService<ProxyConfigManager>().Reload(rules);
@@ -190,27 +210,16 @@ app.MapPost("/_ghost/certificates/{id:guid}/retry", async (CertificateService se
 app.MapDelete("/_ghost/certificates/{id:guid}", async (CertificateService service, Guid id, CancellationToken ct) =>
     await service.DeleteAsync(id, ct) ? Results.NoContent() : Results.NotFound());
 
+// Certificate request/issuance history. The per-certificate route intentionally does not 404 on
+// an unknown/deleted id — history outlives the certificate row, so past events stay reviewable.
+app.MapGet("/_ghost/certificate-history", async (CertificateHistoryService history, CancellationToken ct) =>
+    Results.Ok(await history.GetRecentAsync(cancellationToken: ct)));
+
+app.MapGet("/_ghost/certificates/{id:guid}/history", async (CertificateHistoryService history, Guid id, CancellationToken ct) =>
+    Results.Ok(await history.GetForCertificateAsync(id, ct)));
+
 app.Run();
 
 public record CreateHostRule(string Hostname, string? PathPrefix, string TargetAddress);
 
 public record CreateCertificate(string Hostname);
-
-file static class Schema
-{
-    // Mirrors the EF Core mapping for AppSettings (see GhostProxyDbContext.OnModelCreating);
-    // kept in sync manually because the app bootstraps with EnsureCreated rather than migrations.
-    public static string AppSettingsTableSql { get; } = """
-        CREATE TABLE IF NOT EXISTS "AppSettings" (
-            "Id" INTEGER NOT NULL CONSTRAINT "PK_AppSettings" PRIMARY KEY,
-            "RenewalThresholdDays" INTEGER NULL,
-            "ReconcileIntervalMinutes" INTEGER NULL,
-            "AcmeServer" INTEGER NULL,
-            "AcmeDirectoryUrl" TEXT NULL,
-            "AcmeContactEmail" TEXT NULL,
-            "Dns01Zone" TEXT NULL,
-            "Dns01TtlSeconds" INTEGER NULL,
-            "UpdatedAt" TEXT NOT NULL
-        );
-        """;
-}

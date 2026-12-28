@@ -52,8 +52,6 @@ public class SettingsServiceTests : IDisposable
             RenewalThresholdDays = 45,
             AcmeServer = AcmeServer.LetsEncryptProduction,
             AcmeContactEmail = "ops@example.com",
-            Dns01Zone = "example.com",
-            Dns01TtlSeconds = 120,
         });
 
         var loaded = await _service.GetOverridesAsync();
@@ -63,21 +61,19 @@ public class SettingsServiceTests : IDisposable
         Assert.Equal(45, loaded!.RenewalThresholdDays);
         Assert.Equal(AcmeServer.LetsEncryptProduction, loaded.AcmeServer);
         Assert.Equal("ops@example.com", loaded.AcmeContactEmail);
-        Assert.Equal("example.com", loaded.Dns01Zone);
-        Assert.Equal(120, loaded.Dns01TtlSeconds);
     }
 
     [Fact]
     public async Task Save_WhenRowExists_UpdatesInPlace()
     {
         await _service.SaveAsync(new AppSettings { RenewalThresholdDays = 45 });
-        await _service.SaveAsync(new AppSettings { RenewalThresholdDays = 10, Dns01Zone = "example.com" });
+        await _service.SaveAsync(new AppSettings { RenewalThresholdDays = 10, AcmeContactEmail = "ops@example.com" });
 
         var loaded = await _service.GetOverridesAsync();
 
         Assert.NotNull(loaded);
         Assert.Equal(10, loaded!.RenewalThresholdDays);
-        Assert.Equal("example.com", loaded.Dns01Zone);
+        Assert.Equal("ops@example.com", loaded.AcmeContactEmail);
 
         await using var db = await _factory.CreateDbContextAsync();
         Assert.Equal(1, db.AppSettings.Count());

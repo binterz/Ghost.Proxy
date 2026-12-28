@@ -1,0 +1,15 @@
+# Prometheus configuration for the Ghost.Proxy metrics stack.
+#
+# Metrics arrive via remote write from the OpenTelemetry Collector (the collector is started
+# with the Host's OTLP push and remote-writes here); Prometheus does not need to scrape the
+# Host. The self-scrape below keeps Prometheus's own metrics available. The remote-write
+# receiver is enabled with --web.enable-remote-write-receiver (see compose.yaml).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

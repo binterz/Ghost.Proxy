@@ -10,15 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 > release will formalise them. Every change since must add an entry under **Unreleased**
 > (see `AGENTS.md` → Development workflow).
 
-**Current state (2026-12-19):** solution builds green, 81 unit tests pass, `dotnet format`
+**Current state (2026-12-21):** solution builds green, 114 unit tests pass, `dotnet format`
 clean. The management UI offers full CRUD for host rules, certificates and database-backed
-settings (hot-applied), plus forced certificate retry. Logging runs through Serilog (console +
-optional Seq sink). A Docker Compose stack runs the Host in a single container with a
-persistent `/data` volume (verified end-to-end), with an optional Seq log server fragment
-(also verified: structured events land in Seq). The Technitium provider and ACME flow are
-exercised against a live Technitium server + Let's Encrypt staging; full DNS-01 issuance is
-pending public DNS delegation for the challenge zone. The management UI has no authentication
-yet; schema bootstraps with `EnsureCreated` (no EF migrations yet).
+settings (hot-applied), plus forced certificate retry, database-backed DNS-provider
+settings with encrypted secrets, and a database-backed certificate request/issuance history
+(reviewable in the UI/API without external logs). Persistence is **MySQL** so the whole stack can share one
+database; DNS-provider credentials are encrypted at rest with an ASP.NET Core Data Protection
+key ring (FileSystem or Azure Blob, optional Key Vault wrapping). Logging runs through Serilog
+(console + optional Seq sink); metrics are collected via OpenTelemetry and can be exported over
+OTLP to a bundled, opt-in Prometheus + Grafana stack. The Docker Compose stack now runs the Host + a MySQL server
+with persistent volumes; the MySQL/keyring migration is pending one end-to-end compose smoke
+test (Docker credentials are unavailable in the development environment). The Technitium
+provider and ACME flow were exercised against a live Technitium server + Let's Encrypt staging
+before the move to database-backed DNS settings; a Cloudflare DNS provider is implemented and
+unit-tested but not yet live. Full DNS-01 issuance is pending public DNS for the challenge
+zone — a Cloudflare-hosted zone removes the blocker. The management UI has no authentication
+yet; schema is managed with EF Core migrations applied at startup.
 
 ## [Unreleased]
 
@@ -50,14 +57,69 @@ yet; schema bootstraps with `EnsureCreated` (no EF migrations yet).
   Services and containers are named `ghost-proxy` / `ghost-proxy-seq` so they are
   unambiguous alongside other compose projects. Verified end-to-end: startup and rule-CRUD
   events with structured properties land in Seq.
+- **OpenTelemetry metrics + Prometheus/Grafana dashboard:** the Host now collects metrics via
+  OpenTelemetry — ASP.NET Core (HTTP server), `HttpClient` and .NET runtime instrumentation,
+  plus app-defined `GhostProxyMetrics` (certificate-issuance counter tagged by outcome,
+  host-rule-count gauge). Metrics are exported over **OTLP** when `Observability:Otlp:Endpoint`
+  is set (env `Observability__Otlp__Endpoint`); when unset, meters are still collected but
+  nothing is exported. A new opt-in compose fragment `services/observability/compose.yaml`
+  (merged with `docker compose -f compose.yaml -f services/observability/compose.yaml up -d`)
+  runs an **OpenTelemetry Collector** (receives OTLP, remote-writes to Prometheus) +
+  **Prometheus** (`--web.enable-remote-write-receiver`, 15-day retention) + **Grafana** with an
+  auto-provisioned Prometheus datasource and a **Ghost.Proxy dashboard** (HTTP traffic, runtime
+  health, certificate issuance, host rules) — no manual setup. Grafana/Prometheus bind to
+  127.0.0.1 (dev; Grafana allows anonymous viewer access). Not yet smoke-tested in Docker
+  (no Docker credentials in this environment).
 - **Forced certificate retry:** the certificates-page action is now status-aware (**Renew** for
   issued certificates, **Retry** otherwise) and re-queues issuance via the new
   `CertificateService.ForceRetryAsync`, exposed as `POST /_ghost/certificates/{id}/retry`. Unlike
   the old Renew button it also resets **stale `Renewing`** rows (orphaned by a crash) instead of
   disabling itself mid-flight; genuinely in-progress issuance is refused (409). `Failed` rows
-  still never auto-retry — the reconcile due set is unchanged.
+   still never auto-retry — the reconcile due set is unchanged.
+- **Cloudflare DNS provider:** hand-rolled Cloudflare v4 client behind `IDnsProvider`: scoped
+  API tokens (Zone / DNS / Edit — see `README.md`), zone resolved by name (cached) or given as
+  an id, TXT set = one transactional `dns_records/batch` replace, delete = value match.
+- **Database-backed DNS provider settings + UI:** new single-row `DnsSettings` table and
+  `DnsSettingsService` (Core); `ConfiguredDnsProvider` (Dns) resolves the active provider
+  (Technitium or Cloudflare) **at use time** from the database, so provider and credential
+  changes **hot-apply** with no restart. The settings page gains a **DNS** section: provider
+  choice, server/zone/TTL, and write-only credential fields (blank keeps the stored value)
+  with a "Clear DNS settings" action. `AppSettings.Dns01Zone/Dns01TtlSeconds` are superseded.
+- **MySQL-only persistence:** EF Core switched from SQLite to MySQL
+  (`MySql.EntityFrameworkCore`, `UseMySQL`); `ConnectionStrings:GhostProxy` is now **required**
+  (the app fails fast with an example connection string if missing). `compose.yaml` gains a
+  `ghost-proxy-db` service (mysql:8.4, healthcheck, `ghost-db-data` volume, credentials from
+  `MYSQL_ROOT_PASSWORD`/`MYSQL_PASSWORD`, host port `MYSQL_PORT`) so the Host and other stack
+  services can share one database. The pre-existing dev `ghost-proxy.db` SQLite file is left
+  untouched and ignored (legacy).
+- **Data Protection key ring for at-rest secret encryption:** DNS-provider secrets
+  (Technitium token/user/password, Cloudflare token) are encrypted with ASP.NET Core Data
+  Protection before they touch the database. Key ring storage is configurable via
+  `Secrets:KeyRing:*`: `FileSystem` (default; `Path` required, fail-fast) or `AzureBlob`
+  (blob URI with `DefaultAzureCredential`, or connection-string form), optionally wrapped with
+  an Azure Key Vault key (`AzureKeyVault:KeyIdentifier`). Application name is fixed
+  (`Ghost.Proxy`) so the Host and Functions executor share a key ring; the compose stack
+  persists keys in the `ghost-data` volume (`/data/secrets/keys`). Losing the key ring makes
+   stored secrets undecryptable — re-enter them in Settings → DNS.
+- **Certificate request/issuance history:** every notable certificate lifecycle event is appended
+  to a new `CertificateEvents` table (append-only; hostname denormalised so history outlives the
+  certificate) — `requested` / `processing` / `issued` / `failed` / `retry forced` / `deleted`.
+  Written by `CertificateService` (request, forced retry, delete) and `CertificateWorker`
+  (processing, issued, failed) through a best-effort `CertificateHistoryService` — a logging
+  failure never breaks or rolls back issuance. View it on the new **`/certificate-history`** page
+  (filterable by hostname / event type) or expand **History** on any `/certificates` row; also
+  exposed as `GET /_ghost/certificate-history` and `GET /_ghost/certificates/{id}/history`. Review
+  certificate issues without external logs (Seq/console).
 
 ### Changed
+
+- **Schema is now managed with EF Core migrations** (replaces the `EnsureCreated` bootstrap): the
+  Host applies pending migrations at startup (`MigrateAsync`). `InitialCreate` captures the
+  pre-existing schema and `AddCertificateEventHistory` adds the history table. Adds
+  `Microsoft.EntityFrameworkCore.Design` + a design-time `GhostProxyDbContextFactory` to Core for
+  `dotnet ef` tooling. A database created by the old `EnsureCreated` path (no
+  `__EFMigrationsHistory`) needs a one-time baseline before `Migrate` will run on it. Unit tests
+  still use `EnsureCreated` on the SQLite stand-in.
 
 - Logging now runs through Serilog (`UseSerilog` in the composition root); the `Logging`
   section was removed from `appsettings*.json` — its defaults (Information overall, Warning
@@ -75,6 +137,21 @@ yet; schema bootstraps with `EnsureCreated` (no EF migrations yet).
 - **EF Core command logging is suppressed at the default level:** a Serilog override floors
   `Microsoft.EntityFrameworkCore` at `Warning`, so console/Seq no longer fill with
   `Executed DbCommand` traces from every reconcile pass.
+- The settings page was reorganised: a **Certificates** section (AppSettings overrides) and a
+  new **DNS** section (provider settings); DNS rows were removed from the read-only
+  startup-configuration table. DNS-01 zone/TTL moved out of the AppSettings overrides into
+  `DnsSettings` (see Added).
+
+### Removed
+
+- **`Dns:*` configuration entirely** — the `Dns:Provider`, `Dns:Technitium:*` and
+  `Dns:Cloudflare:*` sections and their Docker env vars (`DNS_PROVIDER`, `TECHNITIUM_*`,
+  `CLOUDFLARE_*`) are gone; DNS providers are configured in the UI instead
+  (Settings → DNS). `AddGhostProxyDns()` no longer takes configuration.
+- `AppSettings.Dns01Zone` / `Dns01TtlSeconds` overrides and their settings-page fields
+  (superseded by `DnsSettings`).
+- The startup schema guard (`CREATE TABLE IF NOT EXISTS "AppSettings"`) — no longer needed
+  with MySQL `EnsureCreated`.
 
 ### Security
 

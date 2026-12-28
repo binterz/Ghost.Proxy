@@ -5,7 +5,7 @@
     "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
     "ServiceBusConnection": "",
     "CertificateWorkQueue": "certificate-work",
-    "ConnectionStrings__GhostProxy": "Data Source=../Ghost.Proxy/ghost-proxy.db",
+    "ConnectionStrings__GhostProxy": "Server=localhost;Port=3306;Database=ghost_proxy;User Id=ghost;Password=",
     "Certificates__Mode": "AzureFunction",
     "Certificates__Challenge__Type": "Dns01",
     "Certificates__Acme__Server": "LetsEncryptStaging",
@@ -14,7 +14,7 @@
     "Certificates__Storage__PfxPassword": "",
     "Certificates__ServiceBus__ConnectionString": "",
     "Certificates__ServiceBus__QueueName": "certificate-work",
-    "Dns__Technitium__ServerUrl": "",
-    "Dns__Technitium__Token": ""
+    "Secrets__KeyRing__Provider": "FileSystem",
+    "Secrets__KeyRing__Path": "../Ghost.Proxy/secrets/keys"
   }
 }

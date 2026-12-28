@@ -1,9 +1,10 @@
 namespace Ghost.Proxy.Dns.Technitium;
 
+/// <summary>
+/// Technitium connection settings, resolved from the database-backed DNS settings on each use.
+/// </summary>
 public class TechnitiumOptions
 {
-    public const string SectionName = "Dns:Technitium";
-
     public string? ServerUrl { get; set; }
 
     public string? Token { get; set; }

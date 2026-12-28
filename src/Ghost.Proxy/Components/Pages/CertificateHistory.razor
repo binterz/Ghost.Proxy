@@ -1,0 +1,135 @@
+@page "/certificate-history"
+@rendermode InteractiveServer
+@inject CertificateHistoryService History
+@inject ILogger<CertificateHistory> Logger
+
+<PageTitle>Certificate history &middot; Ghost.Proxy</PageTitle>
+
+<h1>Certificate history</h1>
+
+<p class="notice">
+    Append-only log of certificate request and issuance events, stored in the database so issues can
+    be reviewed without external logs. Shows up to 500 most recent events; use the filters to narrow
+    them down.
+</p>
+
+@if (errorMessage is not null)
+{
+    <p class="error" role="alert">@errorMessage</p>
+}
+
+<div class="add-form">
+    <div class="field">
+        <label for="history-hostname-filter">Hostname contains</label>
+        <input id="history-hostname-filter" @bind:event="oninput" @bind="hostnameFilter" placeholder="example.com" />
+    </div>
+    <div class="field">
+        <label for="history-type-filter">Event</label>
+        <select id="history-type-filter" @bind="typeFilter">
+            <option value="">all</option>
+            @foreach (var type in Enum.GetValues<CertificateEventType>())
+            {
+                <option value="@type">@EventTypeLabel(type)</option>
+            }
+        </select>
+    </div>
+    <button type="button" disabled="@isLoading" @onclick="LoadAsync">Refresh</button>
+</div>
+
+@if (events is null)
+{
+    <p class="muted">Loading history&hellip;</p>
+}
+else if (FilteredEvents().Count == 0)
+{
+    <p class="muted">No events match the current filter.</p>
+}
+else
+{
+    <table class="rules-table">
+        <thead>
+            <tr>
+                <th>Time (UTC)</th>
+                <th>Hostname</th>
+                <th>Event</th>
+                <th>Detail</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var entry in FilteredEvents())
+            {
+                <tr>
+                    <td>@entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                    <td>@entry.Hostname</td>
+                    <td><span class="@EventTypeBadgeClass(entry.EventType)">@EventTypeLabel(entry.EventType)</span></td>
+                    <td class="muted error-cell" title="@entry.Message">@entry.Message</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private IReadOnlyList<CertificateEvent>? events;
+    private string? errorMessage;
+    private bool isLoading;
+    private string hostnameFilter = string.Empty;
+    private string typeFilter = string.Empty;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        isLoading = true;
+        errorMessage = null;
+        try
+        {
+            events = await History.GetRecentAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to load certificate history.");
+            errorMessage = $"Failed to load certificate history: {ex.Message}";
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private List<CertificateEvent> FilteredEvents()
+    {
+        IEnumerable<CertificateEvent> query = events ?? [];
+
+        if (!string.IsNullOrWhiteSpace(hostnameFilter))
+        {
+            var filter = hostnameFilter.Trim();
+            query = query.Where(e => e.Hostname.Contains(filter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (!string.IsNullOrEmpty(typeFilter)
+            && Enum.TryParse<CertificateEventType>(typeFilter, out var type))
+        {
+            query = query.Where(e => e.EventType == type);
+        }
+
+        return query.ToList();
+    }
+
+    private static string EventTypeLabel(CertificateEventType type) => type switch
+    {
+        CertificateEventType.RetryForced => "retry forced",
+        _ => type.ToString().ToLowerInvariant(),
+    };
+
+    private static string EventTypeBadgeClass(CertificateEventType type) => type switch
+    {
+        CertificateEventType.Issued => "badge on",
+        CertificateEventType.Failed => "badge err",
+        CertificateEventType.Deleted => "badge off",
+        _ => "badge warn",
+    };
+}

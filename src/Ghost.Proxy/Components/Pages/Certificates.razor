@@ -1,6 +1,7 @@
 @page "/certificates"
 @rendermode InteractiveServer
 @inject CertificateService Service
+@inject CertificateHistoryService History
 @inject ICertificateWorkPublisher Publisher
 @inject IOptions<CertificateOptions> Options
 @inject ILogger<Certificates> Logger
@@ -53,6 +54,9 @@ else
                     <td>@FormatDate(certificate.ExpiresAt)</td>
                     <td class="muted error-cell" title="@certificate.LastError">@Truncate(certificate.LastError)</td>
                     <td class="actions-col">
+                        <button type="button" class="small" @onclick="() => ToggleHistoryAsync(certificate)">
+                            @(_expandedIds.Contains(certificate.Id) ? "Hide history" : "History")
+                        </button>
                         <button type="button" class="small" disabled="@isBusy" @onclick="() => RetryAsync(certificate)">
                             @(certificate.Status == CertificateStatus.Issued ? "Renew" : "Retry")
                         </button>
@@ -61,6 +65,32 @@ else
                         </button>
                     </td>
                 </tr>
+                @if (_expandedIds.Contains(certificate.Id))
+                {
+                    <tr class="history-detail-row">
+                        <td colspan="6">
+                            @if (GetHistory(certificate.Id).Count > 0)
+                            {
+                                <table class="history-table">
+                                    <tbody>
+                                        @foreach (var entry in GetHistory(certificate.Id))
+                                        {
+                                            <tr>
+                                                <td class="history-time">@entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                                <td><span class="@EventTypeBadgeClass(entry.EventType)">@EventTypeLabel(entry.EventType)</span></td>
+                                                <td class="muted">@entry.Message</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            }
+                            else
+                            {
+                                <p class="muted">No history recorded for this certificate yet.</p>
+                            }
+                        </td>
+                    </tr>
+                }
             }
         </tbody>
     </table>
@@ -80,6 +110,8 @@ else
     private string? errorMessage;
     private bool isBusy;
     private string newHostname = string.Empty;
+    private readonly HashSet<Guid> _expandedIds = new();
+    private readonly Dictionary<Guid, IReadOnlyList<CertificateEvent>> _historyCache = new();
 
     protected override async Task OnInitializedAsync()
     {
@@ -194,4 +226,41 @@ else
 
     private static string? Truncate(string? value) =>
         string.IsNullOrEmpty(value) ? null : value.Length <= 60 ? value : string.Concat(value.AsSpan(0, 57), "...");
+
+    private async Task ToggleHistoryAsync(ManagedCertificate certificate)
+    {
+        if (_expandedIds.Remove(certificate.Id))
+            return;
+
+        _expandedIds.Add(certificate.Id);
+        if (!_historyCache.ContainsKey(certificate.Id))
+        {
+            try
+            {
+                _historyCache[certificate.Id] = await History.GetForCertificateAsync(certificate.Id);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Failed to load history for certificate {Id}.", certificate.Id);
+                _historyCache[certificate.Id] = [];
+            }
+        }
+    }
+
+    private IReadOnlyList<CertificateEvent> GetHistory(Guid certificateId) =>
+        _historyCache.TryGetValue(certificateId, out var events) ? events : [];
+
+    private static string EventTypeLabel(CertificateEventType type) => type switch
+    {
+        CertificateEventType.RetryForced => "retry forced",
+        _ => type.ToString().ToLowerInvariant(),
+    };
+
+    private static string EventTypeBadgeClass(CertificateEventType type) => type switch
+    {
+        CertificateEventType.Issued => "badge on",
+        CertificateEventType.Failed => "badge err",
+        CertificateEventType.Deleted => "badge off",
+        _ => "badge warn",
+    };
 }

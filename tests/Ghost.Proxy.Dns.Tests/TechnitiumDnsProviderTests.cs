@@ -1,34 +1,14 @@
 using System.Net;
 using System.Text;
-using Ghost.Proxy.Core.Persistence;
-using Ghost.Proxy.Core.Settings;
 using Ghost.Proxy.Dns.Technitium;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
+using static Ghost.Proxy.Dns.Tests.TestHttp;
 
 namespace Ghost.Proxy.Dns.Tests;
 
-public class TechnitiumDnsProviderTests : IDisposable
+public class TechnitiumDnsProviderTests
 {
     private const string TokenName = "Ghost.Proxy";
-
-    private readonly string _dbPath;
-    private readonly TestDbContextFactory _factory;
-
-    public TechnitiumDnsProviderTests()
-    {
-        _dbPath = TestDatabase.CreatePath("ghost-proxy-dns-tests");
-        var options = new DbContextOptionsBuilder<GhostProxyDbContext>()
-            .UseSqlite($"Data Source={_dbPath}")
-            .Options;
-
-        _factory = new TestDbContextFactory(options);
-        using var db = _factory.CreateDbContext();
-        db.Database.EnsureCreated();
-    }
-
-    public void Dispose() => TestDatabase.Delete(_dbPath);
 
     [Fact]
     public async Task SetTxtRecords_SingleValue_SendsAddWithOverwriteAndText()
@@ -63,7 +43,7 @@ public class TechnitiumDnsProviderTests : IDisposable
     }
 
     [Fact]
-    public async Task SetTxtRecords_WhenZoneConfigured_IncludesZoneParameter()
+    public async Task SetTxtRecords_WhenZoneAndTtlConfigured_IncludesZoneAndTtlParameters()
     {
         var handler = new FakeHttpMessageHandler(_ => Json("""{"status":"ok","response":{}}"""));
         var provider = CreateProvider(handler, options =>
@@ -78,30 +58,6 @@ public class TechnitiumDnsProviderTests : IDisposable
         var request = Assert.Single(handler.Requests);
         AssertQuery(request, "zone", "example.com");
         AssertQuery(request, "ttl", "60");
-    }
-
-    [Fact]
-    public async Task SetTxtRecords_WhenSettingsOverrideZoneAndTtl_UsesOverride()
-    {
-        var handler = new FakeHttpMessageHandler(_ => Json("""{"status":"ok","response":{}}"""));
-        var provider = CreateProvider(handler, options =>
-        {
-            options.Token = "test-token";
-            options.Zone = "config.example.com";
-            options.TtlSeconds = 60;
-        });
-
-        await new SettingsService(_factory, NullLogger<SettingsService>.Instance).SaveAsync(new AppSettings
-        {
-            Dns01Zone = "override.example.com",
-            Dns01TtlSeconds = 120,
-        });
-
-        await provider.SetTxtRecordsAsync("_acme-challenge.example.com", ["abc123"]);
-
-        var request = Assert.Single(handler.Requests);
-        AssertQuery(request, "zone", "override.example.com");
-        AssertQuery(request, "ttl", "120");
     }
 
     [Fact]
@@ -199,7 +155,7 @@ public class TechnitiumDnsProviderTests : IDisposable
         Assert.Empty(handler.Requests);
     }
 
-    private TechnitiumDnsProvider CreateProvider(
+    private static TechnitiumDnsProvider CreateProvider(
         HttpMessageHandler handler,
         Action<TechnitiumOptions> configure)
     {
@@ -213,31 +169,7 @@ public class TechnitiumDnsProviderTests : IDisposable
 
         return new TechnitiumDnsProvider(
             httpClient,
-            Options.Create(options),
-            new SettingsService(_factory, NullLogger<SettingsService>.Instance),
+            options,
             NullLogger<TechnitiumDnsProvider>.Instance);
-    }
-
-    private static HttpResponseMessage Json(string body) =>
-        new(HttpStatusCode.OK)
-        {
-            Content = new StringContent(body, Encoding.UTF8, "application/json"),
-        };
-
-    private static void AssertQuery(HttpRequestMessage request, string key, string expected)
-    {
-        var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query);
-        Assert.Equal(expected, query[key]);
-    }
-
-    private sealed class FakeHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
-    {
-        public List<HttpRequestMessage> Requests { get; } = [];
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Requests.Add(request);
-            return Task.FromResult(responder(request));
-        }
     }
 }

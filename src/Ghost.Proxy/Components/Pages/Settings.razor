@@ -1,6 +1,7 @@
 @page "/settings"
 @rendermode InteractiveServer
 @inject SettingsService Service
+@inject DnsSettingsService DnsService
 @inject IConfiguration Configuration
 @inject ILogger<Settings> Logger
 
@@ -9,9 +10,10 @@
 <h1>Settings</h1>
 
 <p class="muted">
-    Runtime-tunable settings are stored in the database and take precedence over
-    appsettings/environment values. Leave a field blank to inherit the configured value.
-    Secrets and startup-only settings stay in appsettings/environment (see below).
+    Runtime settings are stored in the database. Certificate values are overrides — leave a
+    field blank to inherit the configured value. The DNS provider is configured entirely here;
+    its secrets are encrypted at rest with ASP.NET Core Data Protection and never leave this
+    instance in plaintext.
 </p>
 
 @if (errorMessage is not null)
@@ -30,6 +32,8 @@
 }
 else
 {
+    <h2>Certificates</h2>
+
     @if (_overrides is not null)
     {
         <p class="notice">
@@ -41,7 +45,6 @@ else
         <p class="muted">No database overrides &mdash; every value is inherited.</p>
     }
 
-    <h2>Certificates</h2>
     <div class="settings-form">
         <div class="field">
             <label for="renewal-threshold">Renewal threshold (days)</label>
@@ -75,24 +78,109 @@ else
         </div>
     </div>
 
-    <h2>DNS-01 challenges</h2>
+    <div class="settings-actions">
+        <button type="button" disabled="@isBusy" @onclick="SaveAsync">Save certificate settings</button>
+        <button type="button" class="danger" disabled="@isBusy || _overrides is null" @onclick="ResetAsync">
+            Clear overrides
+        </button>
+    </div>
+
+    <h2>DNS provider</h2>
+    <p class="muted">
+        Used for DNS-01 certificate challenges (set the challenge type with
+        <code>Certificates__Challenge__Type</code>). Changes apply to the next issuance — no restart
+        needed. Secret fields are write-only: leave one blank to keep the stored value, or use
+        &quot;Clear&quot; to remove everything.
+    </p>
+
+    @if (dnsWarning is not null)
+    {
+        <p class="error" role="alert">@dnsWarning</p>
+    }
+
+    @if (_dnsSettings is not null)
+    {
+        <p class="notice">
+            DNS settings are configured (last saved @_dnsSettings.UpdatedAt.ToString("yyyy-MM-dd HH:mm") UTC).
+        </p>
+    }
+    else if (dnsWarning is null)
+    {
+        <p class="muted">No DNS provider configured yet.</p>
+    }
+
     <div class="settings-form">
         <div class="field">
-            <label for="dns01-zone">Zone</label>
-            <input id="dns01-zone" @bind:event="oninput" @bind="dns01Zone" placeholder="inherit" />
-            <span class="hint">DNS zone used for TXT challenge records. Effective: @(EffectiveDns01Zone ?? "\u2014")</span>
+            <label for="dns-provider">Provider</label>
+            <select id="dns-provider" @bind="dnsProvider">
+                <option value="Technitium">Technitium</option>
+                <option value="Cloudflare">Cloudflare</option>
+            </select>
+            <span class="hint">The DNS provider used for DNS-01 TXT challenge records.</span>
         </div>
         <div class="field">
-            <label for="dns01-ttl">TTL (seconds)</label>
-            <input id="dns01-ttl" @bind:event="oninput" @bind="dns01Ttl" placeholder="inherit" />
-            <span class="hint">0 omits the TTL parameter. Effective: @EffectiveDns01Ttl</span>
+            <label for="dns-zone">Zone</label>
+            <input id="dns-zone" @bind:event="oninput" @bind="dnsZone" placeholder="e.g. example.com" />
+            <span class="hint">
+                DNS zone for TXT challenge records. Cloudflare resolves the zone name to an id on
+                first use; leave blank to use the zone id below instead.
+            </span>
         </div>
+        <div class="field">
+            <label for="dns-ttl">TTL (seconds)</label>
+            <input id="dns-ttl" @bind:event="oninput" @bind="dnsTtl" placeholder="0" />
+            <span class="hint">0 uses the provider default (Cloudflare: automatic).</span>
+        </div>
+
+        @if (IsTechnitium)
+        {
+            <div class="field">
+                <label for="technitium-server-url">Server URL</label>
+                <input id="technitium-server-url" @bind:event="oninput" @bind="technitiumServerUrl" placeholder="https://dns.example.com:5380" />
+                <span class="hint">Technitium server; the API path (<code>/api</code>) is appended automatically.</span>
+            </div>
+            <div class="field">
+                <label for="technitium-token">API token</label>
+                <input id="technitium-token" type="password" autocomplete="off" @bind:event="oninput" @bind="technitiumToken"
+                       placeholder="@(HasTechnitiumToken ? "Configured — leave blank to keep" : "Not configured")" />
+                <span class="hint">Stored encrypted. Alternatively, leave blank and set user + password below.</span>
+            </div>
+            <div class="field">
+                <label for="technitium-user">User</label>
+                <input id="technitium-user" type="password" autocomplete="off" @bind:event="oninput" @bind="technitiumUser"
+                       placeholder="@(HasTechnitiumUser ? "Configured — leave blank to keep" : "Not configured")" />
+                <span class="hint">Used with the password to create an API token on first use. Stored encrypted.</span>
+            </div>
+            <div class="field">
+                <label for="technitium-password">Password</label>
+                <input id="technitium-password" type="password" autocomplete="off" @bind:event="oninput" @bind="technitiumPassword"
+                       placeholder="@(HasTechnitiumPassword ? "Configured — leave blank to keep" : "Not configured")" />
+                <span class="hint">Stored encrypted.</span>
+            </div>
+        }
+        else
+        {
+            <div class="field">
+                <label for="cloudflare-token">API token</label>
+                <input id="cloudflare-token" type="password" autocomplete="off" @bind:event="oninput" @bind="cloudflareToken"
+                       placeholder="@(HasCloudflareToken ? "Configured — leave blank to keep" : "Not configured")" />
+                <span class="hint">
+                    Scoped token with Zone / DNS / Edit permission (add Zone / Zone / Read when the zone is
+                    given by name). Stored encrypted.
+                </span>
+            </div>
+            <div class="field">
+                <label for="cloudflare-zone-id">Zone id</label>
+                <input id="cloudflare-zone-id" @bind:event="oninput" @bind="cloudflareZoneId" placeholder="optional when a zone name is set" />
+                <span class="hint">Dashboard &rarr; your zone &rarr; API section on the overview page.</span>
+            </div>
+        }
     </div>
 
     <div class="settings-actions">
-        <button type="button" disabled="@isBusy" @onclick="SaveAsync">Save settings</button>
-        <button type="button" class="danger" disabled="@isBusy || _overrides is null" @onclick="ResetAsync">
-            Clear overrides
+        <button type="button" disabled="@isBusy" @onclick="SaveDnsAsync">Save DNS settings</button>
+        <button type="button" class="danger" disabled="@isBusy || _dnsSettings is null" @onclick="ClearDnsAsync">
+            Clear DNS settings
         </button>
     </div>
 
@@ -129,10 +217,6 @@ else
                 <td><code>@_certificateOptions.Acme.AccountKeyPath</code></td>
             </tr>
             <tr>
-                <td>Technitium server</td>
-                <td><code>@(_technitiumOptions.ServerUrl ?? "not configured")</code></td>
-            </tr>
-            <tr>
                 <td>Work queue</td>
                 <td><code>@(_certificateOptions.ServiceBus.QueueName ?? "not configured")</code></td>
             </tr>
@@ -145,18 +229,35 @@ else
     private bool isBusy;
     private string? errorMessage;
     private string? successMessage;
+    private string? dnsWarning;
 
     private AppSettings? _overrides;
+    private DnsSettings? _dnsSettings;
     private CertificateOptions _certificateOptions = new();
-    private TechnitiumOptions _technitiumOptions = new();
 
     private string renewalThreshold = string.Empty;
     private string reconcileInterval = string.Empty;
     private string acmeServer = string.Empty;
     private string acmeDirectoryUrl = string.Empty;
     private string acmeContactEmail = string.Empty;
-    private string dns01Zone = string.Empty;
-    private string dns01Ttl = string.Empty;
+
+    private string dnsProvider = DnsProviderType.Technitium.ToString();
+    private string dnsZone = string.Empty;
+    private string dnsTtl = string.Empty;
+    private string technitiumServerUrl = string.Empty;
+    private string technitiumToken = string.Empty;
+    private string technitiumUser = string.Empty;
+    private string technitiumPassword = string.Empty;
+    private string cloudflareToken = string.Empty;
+    private string cloudflareZoneId = string.Empty;
+
+    private bool IsTechnitium =>
+        string.Equals(dnsProvider, nameof(DnsProviderType.Technitium), StringComparison.OrdinalIgnoreCase);
+
+    private bool HasTechnitiumToken => !string.IsNullOrWhiteSpace(_dnsSettings?.TechnitiumToken);
+    private bool HasTechnitiumUser => !string.IsNullOrWhiteSpace(_dnsSettings?.TechnitiumUser);
+    private bool HasTechnitiumPassword => !string.IsNullOrWhiteSpace(_dnsSettings?.TechnitiumPassword);
+    private bool HasCloudflareToken => !string.IsNullOrWhiteSpace(_dnsSettings?.CloudflareToken);
 
     protected override async Task OnInitializedAsync()
     {
@@ -166,19 +267,43 @@ else
     private async Task LoadAsync()
     {
         errorMessage = null;
+        dnsWarning = null;
+
         try
         {
             _overrides = await Service.GetOverridesAsync();
             _certificateOptions = Configuration.GetSection(CertificateOptions.SectionName).Get<CertificateOptions>() ?? new CertificateOptions();
-            _technitiumOptions = Configuration.GetSection(TechnitiumOptions.SectionName).Get<TechnitiumOptions>() ?? new TechnitiumOptions();
+
+            try
+            {
+                _dnsSettings = await DnsService.GetAsync();
+            }
+            catch (InvalidOperationException ex)
+            {
+                // A key ring mismatch must not block the whole page — show the DNS section as
+                // unconfigured so the secrets can be re-entered.
+                _dnsSettings = null;
+                dnsWarning = ex.Message;
+                Logger.LogWarning(ex, "DNS settings could not be decrypted.");
+            }
 
             renewalThreshold = _overrides?.RenewalThresholdDays?.ToString() ?? string.Empty;
             reconcileInterval = _overrides?.ReconcileIntervalMinutes?.ToString() ?? string.Empty;
             acmeServer = _overrides?.AcmeServer?.ToString() ?? string.Empty;
             acmeDirectoryUrl = _overrides?.AcmeDirectoryUrl ?? string.Empty;
             acmeContactEmail = _overrides?.AcmeContactEmail ?? string.Empty;
-            dns01Zone = _overrides?.Dns01Zone ?? string.Empty;
-            dns01Ttl = _overrides?.Dns01TtlSeconds?.ToString() ?? string.Empty;
+
+            dnsProvider = _dnsSettings?.Provider.ToString() ?? DnsProviderType.Technitium.ToString();
+            dnsZone = _dnsSettings?.Zone ?? string.Empty;
+            dnsTtl = _dnsSettings?.TtlSeconds.ToString() ?? string.Empty;
+            technitiumServerUrl = _dnsSettings?.TechnitiumServerUrl ?? string.Empty;
+            cloudflareZoneId = _dnsSettings?.CloudflareZoneId ?? string.Empty;
+
+            // Secret fields are write-only — never pre-filled.
+            technitiumToken = string.Empty;
+            technitiumUser = string.Empty;
+            technitiumPassword = string.Empty;
+            cloudflareToken = string.Empty;
 
             isLoaded = true;
         }
@@ -195,8 +320,7 @@ else
         successMessage = null;
 
         if (!TryParseOptionalInt(renewalThreshold, "Renewal threshold", 0, out var renewalDays) ||
-            !TryParseOptionalInt(reconcileInterval, "Reconcile interval", 1, out var intervalMinutes) ||
-            !TryParseOptionalInt(dns01Ttl, "DNS-01 TTL", 0, out var ttlSeconds))
+            !TryParseOptionalInt(reconcileInterval, "Reconcile interval", 1, out var intervalMinutes))
         {
             return;
         }
@@ -220,8 +344,6 @@ else
             AcmeServer = acmeServerOverride,
             AcmeDirectoryUrl = NullIfBlank(acmeDirectoryUrl),
             AcmeContactEmail = NullIfBlank(acmeContactEmail),
-            Dns01Zone = NullIfBlank(dns01Zone),
-            Dns01TtlSeconds = ttlSeconds,
         };
 
         var effectiveServer = settings.AcmeServer ?? _certificateOptions.Acme.Server;
@@ -236,13 +358,13 @@ else
         try
         {
             await Service.SaveAsync(settings);
-            successMessage = "Settings saved.";
+            successMessage = "Certificate settings saved.";
             await LoadAsync();
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "Failed to save settings.");
-            errorMessage = $"Failed to save settings: {ex.Message}";
+            Logger.LogError(ex, "Failed to save certificate settings.");
+            errorMessage = $"Failed to save certificate settings: {ex.Message}";
         }
         finally
         {
@@ -272,6 +394,113 @@ else
         }
     }
 
+    private async Task SaveDnsAsync()
+    {
+        errorMessage = null;
+        successMessage = null;
+
+        if (!TryParseOptionalInt(dnsTtl, "DNS-01 TTL", 0, out var ttlSeconds))
+            return;
+
+        if (!Enum.TryParse<DnsProviderType>(dnsProvider.Trim(), ignoreCase: true, out var provider))
+        {
+            errorMessage = $"'{dnsProvider}' is not a known DNS provider.";
+            return;
+        }
+
+        // Secret fields are write-only: blank keeps the stored value.
+        var technitiumTokenValue = MergeSecret(technitiumToken, _dnsSettings?.TechnitiumToken);
+        var technitiumUserValue = MergeSecret(technitiumUser, _dnsSettings?.TechnitiumUser);
+        var technitiumPasswordValue = MergeSecret(technitiumPassword, _dnsSettings?.TechnitiumPassword);
+        var cloudflareTokenValue = MergeSecret(cloudflareToken, _dnsSettings?.CloudflareToken);
+
+        var zone = NullIfBlank(dnsZone);
+        var zoneId = NullIfBlank(cloudflareZoneId);
+        var serverUrl = NullIfBlank(technitiumServerUrl);
+
+        if (provider == DnsProviderType.Technitium)
+        {
+            if (string.IsNullOrWhiteSpace(serverUrl))
+            {
+                errorMessage = "A Technitium server URL is required.";
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(technitiumTokenValue) &&
+                (string.IsNullOrWhiteSpace(technitiumUserValue) || string.IsNullOrWhiteSpace(technitiumPasswordValue)))
+            {
+                errorMessage = "A Technitium API token (or user and password) is required.";
+                return;
+            }
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(cloudflareTokenValue))
+            {
+                errorMessage = "A Cloudflare API token is required.";
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(zone) && string.IsNullOrWhiteSpace(zoneId))
+            {
+                errorMessage = "A Cloudflare zone name or zone id is required.";
+                return;
+            }
+        }
+
+        var settings = new DnsSettings
+        {
+            Provider = provider,
+            TechnitiumServerUrl = serverUrl,
+            TechnitiumToken = technitiumTokenValue,
+            TechnitiumUser = technitiumUserValue,
+            TechnitiumPassword = technitiumPasswordValue,
+            CloudflareToken = cloudflareTokenValue,
+            CloudflareZoneId = zoneId,
+            Zone = zone,
+            TtlSeconds = ttlSeconds ?? 0,
+        };
+
+        isBusy = true;
+        try
+        {
+            await DnsService.SaveAsync(settings);
+            successMessage = "DNS settings saved.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to save DNS settings.");
+            errorMessage = $"Failed to save DNS settings: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task ClearDnsAsync()
+    {
+        isBusy = true;
+        errorMessage = null;
+        successMessage = null;
+        try
+        {
+            await DnsService.ClearAsync();
+            successMessage = "DNS settings cleared.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to clear DNS settings.");
+            errorMessage = $"Failed to clear DNS settings: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
     private bool TryParseOptionalInt(string input, string fieldName, int minimum, out int? value)
     {
         value = null;
@@ -292,6 +521,9 @@ else
     private static string? NullIfBlank(string value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
+    private static string? MergeSecret(string input, string? existing) =>
+        NullIfBlank(input) ?? existing;
+
     private string EffectiveRenewalThreshold =>
         (_overrides?.RenewalThresholdDays ?? _certificateOptions.RenewalThresholdDays).ToString();
 
@@ -306,10 +538,4 @@ else
 
     private string? EffectiveAcmeContactEmail =>
         _overrides?.AcmeContactEmail ?? _certificateOptions.Acme.ContactEmail;
-
-    private string? EffectiveDns01Zone =>
-        _overrides?.Dns01Zone ?? _technitiumOptions.Zone;
-
-    private int EffectiveDns01Ttl =>
-        _overrides?.Dns01TtlSeconds ?? _technitiumOptions.TtlSeconds;
 }

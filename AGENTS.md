@@ -10,15 +10,26 @@ instruction files (e.g. `CLAUDE.md`, `.cursorrules`) unless explicitly requested
 add or update this file instead.
 
 > **Status:** the solution is implemented through the certificates subsystem (8 projects
-> under `src/` and `tests/`): dynamic DB-backed host rules → YARP, the Blazor Server
-> management UI with **full CRUD** (host rules, certificates, and a database-backed
-> settings store with hot-apply overrides), ACME certificate issuance/renewal
-> (HTTP-01 + DNS-01, HostedService and Azure Function execution modes, Kestrel SNI TLS
-> termination), and **Serilog structured logging** (console + optional Seq sink via
-> `services/seq/`). `dotnet build` / `dotnet test` / `dotnet format` are green. The Technitium
-> provider and ACME flow are verified against a live Technitium server and Let's Encrypt
-> staging; full DNS-01 issuance additionally requires public DNS delegation for the challenge
-> zone — see `docs/agent/tasks.md`. Keep this file current; stale guidance is worse than none.
+> under `src/` and `tests/`): dynamic DB-backed host rules → YARP (**MySQL** persistence,
+> one shareable database across the compose stack; schema managed with **EF Core migrations**
+> applied at startup), the Blazor Server management UI with
+> **full CRUD** (host rules, certificates, **certificate request/issuance history** at
+> `/certificate-history` + per-certificate rows, and two database-backed settings stores with
+> hot-apply overrides — certificate settings and **DNS-provider settings with credentials
+> encrypted at rest** via an ASP.NET Core Data Protection key ring, `Secrets:KeyRing:*`),
+> ACME certificate issuance/renewal (HTTP-01 + DNS-01, HostedService and Azure Function
+> execution modes, Kestrel SNI TLS termination), **Serilog structured logging**
+> (console + optional Seq sink via `services/seq/`), and **OpenTelemetry metrics** exported
+> over OTLP to an optional Collector → Prometheus → Grafana stack (`services/observability/`,
+> not yet Docker-smoke-tested). `dotnet build` / `dotnet test` (114
+> tests) / `dotnet format` are green. The Technitium provider and ACME flow were verified
+> against a live Technitium server and Let's Encrypt staging **before** the move to
+> database-backed DNS settings; the Cloudflare provider is implemented and unit-tested.
+> Full DNS-01 issuance additionally requires public DNS for the challenge zone, and the
+> MySQL + key ring + migrations + observability compose stack needs one end-to-end smoke test
+> (the agent shell has no Docker credentials — run it from a terminal with `MYSQL_PASSWORD` /
+> `MYSQL_ROOT_PASSWORD` set) — see `docs/agent/tasks.md`. Keep this file current;
+> stale guidance is worse than none.
 
 ## Project overview
 
@@ -40,7 +51,8 @@ Ghost.Proxy/
 ├── .env.example            # Docker environment variable template (copy to .env)
 ├── .dockerignore           # Build-context exclusions (secrets, DBs, certs, tests)
 ├── services/               # Optional sidecar compose fragments (merged with -f)
-│   └── seq/                #   Seq log server (opt-in structured-log sink)
+│   ├── seq/                #   Seq log server (opt-in structured-log sink)
+│   └── observability/      #   OTel Collector + Prometheus + Grafana metrics stack
 ├── Ghost.Proxy.slnx        # .NET solution file (new XML solution format)
 ├── docs/
 │   └── agent/              # Supporting context for agents (see below)
@@ -52,7 +64,7 @@ Ghost.Proxy/
 │   ├── Ghost.Proxy/                 # Host: YARP data plane + Blazor Server UI + DI wiring + Dockerfile
 │   ├── Ghost.Proxy.Core/            # Domain, abstractions, EF Core, dynamic YARP config
 │   ├── Ghost.Proxy.Certificates/    # ACME cert lifecycle (Let's Encrypt + staging), DNS-01
-│   ├── Ghost.Proxy.Dns/             # DNS providers (Technitium first)
+│   ├── Ghost.Proxy.Dns/             # DNS providers (Technitium, Cloudflare)
 │   └── Ghost.Proxy.Functions/       # Azure Functions: Service Bus cert-work executor
 └── tests/
     ├── Ghost.Proxy.Core.Tests/

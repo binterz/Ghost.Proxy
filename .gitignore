@@ -6,7 +6,7 @@ riderModule.iml
 opencode.json
 .idea/**
 
-# Runtime SQLite database (created on first run)
+# Legacy runtime SQLite databases (pre-MySQL installs; kept ignored)
 *.db
 *.db-shm
 *.db-wal
@@ -17,6 +17,9 @@ local.settings.json
 # Certificate material (ACME account keys, issued PFX stores)
 certs/
 *.pfx
+
+# Data Protection key ring (local development)
+secrets/
 
 # Docker environment files (compose reads .env; keep real values out of git)
 .env

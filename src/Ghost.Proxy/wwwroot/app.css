@@ -262,6 +262,34 @@ h2 {
     font-size: 0.85rem;
 }
 
+/* Certificate history (expandable rows + history page) */
+.history-detail-row > td {
+    background: var(--bg);
+    padding: 0.5rem 0.9rem 0.9rem 2rem;
+}
+
+.history-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+
+.history-table td {
+    text-align: left;
+    padding: 0.3rem 0.9rem 0.3rem 0;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+}
+
+.history-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.history-time {
+    white-space: nowrap;
+    color: var(--muted);
+}
+
 /* Buttons */
 button {
     background: var(--accent);

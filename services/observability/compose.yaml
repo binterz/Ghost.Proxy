@@ -1,0 +1,74 @@
+# Optional: metrics stack for the Ghost.Proxy stack — OpenTelemetry Collector + Prometheus + Grafana.
+#
+# Enable by merging this file into the main stack (same project, same network):
+#
+#   docker compose -f compose.yaml -f services/observability/compose.yaml up -d
+#
+# Flow: the Host pushes OpenTelemetry metrics (OTLP/HTTP) to the collector, which
+# remote-writes them to Prometheus; Grafana reads Prometheus and serves a provisioned
+# dashboard. Everything is auto-configured — no manual Grafana/Prometheus setup.
+#
+# Localhost-only dev exposure (like the Seq fragment): Grafana and Prometheus bind to
+# 127.0.0.1 only; the collector is internal to the compose network (no published port).
+# Grafana allows anonymous Viewer access so the dashboard opens without a login.
+#
+# NOTE: Docker Compose resolves a merged fragment's *relative* bind-mount sources against
+# the **project directory** — the directory of the base `compose.yaml` (the repo root) —
+# NOT against this fragment's own directory. That's why the sources below are prefixed with
+# `services/observability/`. Keep them that way; do not shorten them to `./...`.
+
+services:
+  ghost-proxy-otelcol:
+    container_name: ghost-proxy-otelcol
+    image: otel/opentelemetry-collector-contrib:latest
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./services/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    restart: unless-stopped
+    depends_on:
+      - ghost-proxy-prometheus
+
+  ghost-proxy-prometheus:
+    container_name: ghost-proxy-prometheus
+    image: prom/prometheus:latest
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      # Accepts the collector's remote-write push at /api/v1/write.
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ./services/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    restart: unless-stopped
+
+  ghost-proxy-grafana:
+    container_name: ghost-proxy-grafana
+    image: grafana/grafana:latest
+    environment:
+      # Localhost-only dev instance: anonymous Viewer access (no login) + an admin password.
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:-admin}"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: "Viewer"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./services/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./services/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    restart: unless-stopped
+    depends_on:
+      - ghost-proxy-prometheus
+
+  # Merge point: points the Host at the collector above (the main file's OTEL_ENDPOINT
+  # passthrough stays empty; this fragment value wins when it is merged in).
+  ghost-proxy:
+    environment:
+      Observability__Otlp__Endpoint: "http://ghost-proxy-otelcol:4318"
+
+volumes:
+  prometheus-data:
+  grafana-data:

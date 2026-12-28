@@ -5,9 +5,10 @@ namespace Ghost.Proxy.Core.Settings;
 /// <summary>
 /// Single-row, database-backed overrides for runtime-tunable settings. A null field
 /// means "inherit" — consumers fall back to appsettings/environment, then code defaults.
-/// Secrets (connection strings, tokens, PFX password) and startup-only settings
+/// Secrets (connection strings, PFX password) and startup-only settings
 /// (execution mode, challenge type, TLS listener, storage paths) are deliberately
-/// not stored here; they remain configuration-driven.
+/// not stored here; they remain configuration-driven. DNS provider configuration
+/// (including its secrets) lives in <see cref="DnsSettings"/>.
 /// </summary>
 public class AppSettings
 {
@@ -24,10 +25,6 @@ public class AppSettings
     public string? AcmeDirectoryUrl { get; set; }
 
     public string? AcmeContactEmail { get; set; }
-
-    public string? Dns01Zone { get; set; }
-
-    public int? Dns01TtlSeconds { get; set; }
 
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

@@ -17,6 +17,7 @@ public sealed class CertificateService
     private readonly ICertificateStore _store;
     private readonly CertificateOptions _options;
     private readonly SettingsService _settings;
+    private readonly CertificateHistoryService _history;
     private readonly ILogger<CertificateService> _logger;
 
     public CertificateService(
@@ -24,12 +25,14 @@ public sealed class CertificateService
         ICertificateStore store,
         IOptions<CertificateOptions> options,
         SettingsService settings,
+        CertificateHistoryService history,
         ILogger<CertificateService> logger)
     {
         _contextFactory = contextFactory;
         _store = store;
         _options = options.Value;
         _settings = settings;
+        _history = history;
         _logger = logger;
     }
 
@@ -64,16 +67,21 @@ public sealed class CertificateService
             if (existing.Status is CertificateStatus.Pending or CertificateStatus.Renewing)
                 return existing;
 
+            var previousStatus = existing.Status;
             existing.Status = CertificateStatus.Pending;
             existing.LastError = null;
             existing.UpdatedAt = DateTime.UtcNow;
             await db.SaveChangesAsync(cancellationToken);
+            await _history.RecordAsync(existing.Id, existing.Hostname, CertificateEventType.Requested,
+                $"Re-requested (previously {previousStatus}).", cancellationToken);
             return existing;
         }
 
         var certificate = new ManagedCertificate { Hostname = normalized };
         db.ManagedCertificates.Add(certificate);
         await db.SaveChangesAsync(cancellationToken);
+        await _history.RecordAsync(certificate.Id, certificate.Hostname, CertificateEventType.Requested,
+            cancellationToken: cancellationToken);
         return certificate;
     }
 
@@ -94,6 +102,8 @@ public sealed class CertificateService
         certificate.LastError = null;
         certificate.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
+        await _history.RecordAsync(certificate.Id, certificate.Hostname, CertificateEventType.RetryForced,
+            cancellationToken: cancellationToken);
 
         _logger.LogInformation("Forced retry for certificate '{Hostname}' ({Id}).", certificate.Hostname, certificate.Id);
         return true;
@@ -109,6 +119,8 @@ public sealed class CertificateService
 
         db.ManagedCertificates.Remove(certificate);
         await db.SaveChangesAsync(cancellationToken);
+        await _history.RecordAsync(certificate.Id, certificate.Hostname, CertificateEventType.Deleted,
+            cancellationToken: cancellationToken);
         await _store.DeleteAsync(certificate.Hostname, cancellationToken);
 
         _logger.LogInformation("Certificate for '{Hostname}' deleted.", certificate.Hostname);

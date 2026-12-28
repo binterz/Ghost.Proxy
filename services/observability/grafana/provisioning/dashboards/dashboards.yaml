@@ -1,0 +1,17 @@
+# Auto-loads any dashboard JSON placed in /var/lib/grafana/dashboards (bind-mounted from
+# services/observability/grafana/dashboards), so the Ghost.Proxy dashboard appears without
+# any manual import.
+
+apiVersion: 1
+
+providers:
+  - name: ghost-proxy
+    orgId: 1
+    folder: Ghost.Proxy
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

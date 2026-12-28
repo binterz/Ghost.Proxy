@@ -2,9 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Ghost.Proxy.Core.Dns;
-using Ghost.Proxy.Core.Settings;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Ghost.Proxy.Dns.Technitium;
 
@@ -14,7 +12,6 @@ public sealed class TechnitiumDnsProvider : IDnsProvider
 
     private readonly HttpClient _httpClient;
     private readonly TechnitiumOptions _options;
-    private readonly SettingsService _settings;
     private readonly ILogger<TechnitiumDnsProvider> _logger;
     private readonly SemaphoreSlim _tokenGate = new(1, 1);
 
@@ -22,20 +19,17 @@ public sealed class TechnitiumDnsProvider : IDnsProvider
 
     public TechnitiumDnsProvider(
         HttpClient httpClient,
-        IOptions<TechnitiumOptions> options,
-        SettingsService settings,
+        TechnitiumOptions options,
         ILogger<TechnitiumDnsProvider> logger)
     {
         _httpClient = httpClient;
-        _options = options.Value;
-        _settings = settings;
+        _options = options;
         _logger = logger;
     }
 
     public async Task SetTxtRecordsAsync(string recordName, IReadOnlyList<string> values, CancellationToken cancellationToken = default)
     {
         Validate(recordName, values);
-        var (zone, ttlSeconds) = await GetChallengeParametersAsync(cancellationToken);
 
         var parameters = new List<KeyValuePair<string, string>>
         {
@@ -44,10 +38,10 @@ public sealed class TechnitiumDnsProvider : IDnsProvider
             new("overwrite", "true"),
         };
 
-        AddOptional(parameters, "zone", zone);
+        AddOptional(parameters, "zone", _options.Zone);
 
-        if (ttlSeconds > 0)
-            parameters.Add(new("ttl", ttlSeconds.ToString(CultureInfo.InvariantCulture)));
+        if (_options.TtlSeconds > 0)
+            parameters.Add(new("ttl", _options.TtlSeconds.ToString(CultureInfo.InvariantCulture)));
 
         if (values.Count == 1)
             parameters.Add(new("text", values[0]));
@@ -60,7 +54,6 @@ public sealed class TechnitiumDnsProvider : IDnsProvider
     public async Task DeleteTxtRecordsAsync(string recordName, IReadOnlyList<string> values, CancellationToken cancellationToken = default)
     {
         Validate(recordName, values);
-        var (zone, _) = await GetChallengeParametersAsync(cancellationToken);
 
         foreach (var value in values)
         {
@@ -71,16 +64,10 @@ public sealed class TechnitiumDnsProvider : IDnsProvider
                 new("text", value),
             };
 
-            AddOptional(parameters, "zone", zone);
+            AddOptional(parameters, "zone", _options.Zone);
 
             await PostAsync("zones/records/delete", parameters, cancellationToken);
         }
-    }
-
-    private async Task<(string? Zone, int TtlSeconds)> GetChallengeParametersAsync(CancellationToken cancellationToken)
-    {
-        var overrides = await _settings.GetOverridesAsync(cancellationToken);
-        return (overrides?.Dns01Zone ?? _options.Zone, overrides?.Dns01TtlSeconds ?? _options.TtlSeconds);
     }
 
     private async Task PostAsync(string path, IReadOnlyList<KeyValuePair<string, string>> parameters, CancellationToken cancellationToken)
@@ -131,7 +118,7 @@ public sealed class TechnitiumDnsProvider : IDnsProvider
 
             if (string.IsNullOrWhiteSpace(_options.User) || string.IsNullOrWhiteSpace(_options.Password))
                 throw new TechnitiumDnsException(
-                    $"{TechnitiumOptions.SectionName}:Token (or User and Password) must be configured.");
+                    "Technitium: an API token (or user and password) must be configured — set them in Settings → DNS.");
 
             var parameters = new List<KeyValuePair<string, string>>
             {

@@ -2,6 +2,7 @@ using Ghost.Proxy.Certificates.Issuance;
 using Ghost.Proxy.Certificates.ServiceBus;
 using Ghost.Proxy.Certificates.Storage;
 using Ghost.Proxy.Core.Certificates;
+using Ghost.Proxy.Core.Observability;
 using Microsoft.Extensions.Logging;
 
 namespace Ghost.Proxy.Certificates;
@@ -11,18 +12,24 @@ public sealed class CertificateWorker
     private readonly CertificateService _service;
     private readonly ICertificateIssuer _issuer;
     private readonly ICertificateStore _store;
+    private readonly CertificateHistoryService _history;
     private readonly ILogger<CertificateWorker> _logger;
+    private readonly GhostProxyMetrics _metrics;
 
     public CertificateWorker(
         CertificateService service,
         ICertificateIssuer issuer,
         ICertificateStore store,
-        ILogger<CertificateWorker> logger)
+        CertificateHistoryService history,
+        ILogger<CertificateWorker> logger,
+        GhostProxyMetrics metrics)
     {
         _service = service;
         _issuer = issuer;
         _store = store;
+        _history = history;
         _logger = logger;
+        _metrics = metrics;
     }
 
     public async Task ReconcileAsync(CancellationToken cancellationToken)
@@ -83,6 +90,8 @@ public sealed class CertificateWorker
         }
 
         _logger.LogInformation("Processing certificate '{Hostname}' ({Id}).", certificate.Hostname, certificate.Id);
+        await _history.RecordAsync(certificate.Id, certificate.Hostname, CertificateEventType.Processing,
+            cancellationToken: cancellationToken);
 
         try
         {
@@ -90,6 +99,10 @@ public sealed class CertificateWorker
             await _store.SaveAsync(certificate.Hostname, result.Pfx, cancellationToken);
             await _service.MarkIssuedAsync(certificate.Id, result.ExpiresAt, result.SerialNumber, cancellationToken);
 
+            await _history.RecordAsync(certificate.Id, certificate.Hostname, CertificateEventType.Issued,
+                $"Issued; expires {result.ExpiresAt:yyyy-MM-dd HH:mm} UTC; serial {result.SerialNumber}.",
+                cancellationToken);
+            _metrics.RecordCertificateIssued();
             _logger.LogInformation(
                 "Issued certificate for '{Hostname}' (expires {ExpiresAt:o}).",
                 certificate.Hostname,
@@ -103,6 +116,9 @@ public sealed class CertificateWorker
         {
             _logger.LogError(ex, "Certificate issuance failed for '{Hostname}'.", certificate.Hostname);
             await _service.MarkFailedAsync(certificate.Id, ex.Message, cancellationToken);
+            await _history.RecordAsync(certificate.Id, certificate.Hostname, CertificateEventType.Failed,
+                ex.Message, cancellationToken);
+            _metrics.RecordCertificateFailed();
         }
     }
 }

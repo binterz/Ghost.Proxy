@@ -14,19 +14,28 @@ In short: **YARP does the proxying; Ghost.Proxy is the control plane you operate
 - **Management UI** — nginxproxymanager/IIS-style admin panel with full CRUD:
   - `/` — host rules
   - `/certificates` — request / renew / retry / delete certificates, with status, expiry and errors
+  - `/certificate-history` — database-backed request/issuance history for reviewing issues
   - `/settings` — database-backed runtime settings with hot-apply overrides
 - **Automated certificates** — ACME issuance/renewal via Certes (Let's Encrypt staging by
   default, production or custom directory supported), HTTP-01 and DNS-01 challenges.
-- **DNS provider integration** — Technitium first (pluggable `IDnsProvider` abstraction) for
-  DNS-01 challenge automation.
+- **Certificate history** — an append-only, database-backed log of every certificate request and
+  issuance event (requested / processing / issued / failed / retry / deleted), viewable in the UI
+  (per-certificate and across all certificates) or via the API — review issues without external logs.
+- **DNS provider integration** — Technitium and Cloudflare providers behind a pluggable
+  `IDnsProvider` abstraction, selected and configured in the management UI (**Settings → DNS**)
+  for DNS-01 challenge automation; provider credentials are encrypted at rest.
 - **Async execution modes** — issue certificates in-process (`HostedService`) or offload to an
   Azure Function via Service Bus (`AzureFunction`).
 - **TLS termination** — optional Kestrel HTTPS listener with per-hostname SNI certificate
   selection from the issued-certificate store.
-- **SQLite persistence** — host rules, certificate records and settings in one embedded EF Core
-  database; issued certificates stored as PFX files on disk.
+- **MySQL persistence** — host rules, certificate records, certificate history and settings in one
+  EF Core database that the whole stack can share (schema managed with EF Core migrations); issued
+  certificates stored as PFX files on disk.
 - **Structured logging** — Serilog with console output and an optional [Seq](https://datalust.co/seq)
   sink (bundled as an opt-in compose fragment under `services/seq/`).
+- **Metrics & dashboards** — OpenTelemetry metrics (HTTP server/client, .NET runtime, plus
+  app-defined certificate and host-rule metrics) exported over OTLP to an opt-in
+  **Prometheus + Grafana** stack (bundled as a compose fragment under `services/observability/`).
 
 ## Architecture
 
@@ -35,7 +44,7 @@ In short: **YARP does the proxying; Ghost.Proxy is the control plane you operate
 | `src/Ghost.Proxy` | Host: YARP data plane, Blazor management UI, minimal management API, composition root |
 | `src/Ghost.Proxy.Core` | Domain model, EF Core persistence, dynamic YARP config, rules & settings services |
 | `src/Ghost.Proxy.Certificates` | ACME lifecycle (Certes), challenge handlers, issuance orchestration, execution modes, cert storage |
-| `src/Ghost.Proxy.Dns` | DNS providers (Technitium REST client) |
+| `src/Ghost.Proxy.Dns` | DNS providers (Technitium + Cloudflare REST clients), resolved from database settings at use time |
 | `src/Ghost.Proxy.Functions` | Azure Functions (isolated worker): Service Bus trigger that executes certificate work |
 
 Dependency direction: `Host/Functions → {Core, Certificates, Dns}`, `Certificates/Dns → Core`.
@@ -44,8 +53,10 @@ Full details in [`docs/agent/architecture.md`](docs/agent/architecture.md).
 ## Requirements
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (`dotnet --version` to confirm)
-- For DNS-01: a Technitium DNS server (or another provider you wire up) **and public DNS
-  delegation for the challenge zone** — Let's Encrypt validates from the internet (see
+- A **MySQL** server (8.x) — the compose stack includes one (`ghost-proxy-db`); for local runs
+  without Docker, point `ConnectionStrings:GhostProxy` at any MySQL instance
+- For DNS-01: a supported DNS provider (Technitium or Cloudflare) **and public DNS delegation
+  for the challenge zone** — Let's Encrypt validates from the internet (see
   [Certificate issuance](#certificate-issuance))
 - For `AzureFunction` mode: an Azure Service Bus namespace + the Functions runtime
 
@@ -55,12 +66,22 @@ Full details in [`docs/agent/architecture.md`](docs/agent/architecture.md).
 dotnet restore
 dotnet build
 dotnet test
-dotnet run --project src/Ghost.Proxy
 ```
 
-The app starts at **http://localhost:5228** (see `src/Ghost.Proxy/Properties/launchSettings.json`
-for the HTTPS profile). On first run it creates the SQLite database (`ghost-proxy.db`) and
-opens the management UI. The database and `certs/` directory are git-ignored.
+The app needs a MySQL database and a Data Protection key ring directory before it starts:
+
+```bash
+cp .env.example .env                    # set MYSQL_ROOT_PASSWORD + MYSQL_PASSWORD (required)
+docker compose up -d ghost-proxy-db     # start the bundled MySQL (published on localhost:3306)
+
+ConnectionStrings__GhostProxy="Server=localhost;Port=3306;Database=ghost_proxy;User Id=ghost;Password=<MYSQL_PASSWORD>" \
+  dotnet run --project src/Ghost.Proxy
+```
+
+In the Development environment the key ring directory defaults to `secrets/keys` under the
+project (git-ignored). The app starts at **http://localhost:5228** (see
+`src/Ghost.Proxy/Properties/launchSettings.json` for the HTTPS profile). On first run it
+applies the EF Core migrations to create the database schema and opens the management UI.
 
 > **Note:** the management UI has no authentication yet — expose it only on trusted networks.
 > YARP routes match on explicit hostnames, so the UI is unaffected by host rules unless a rule
@@ -68,23 +89,29 @@ opens the management UI. The database and `certs/` directory are git-ignored.
 
 ## Docker
 
-A `compose.yaml` runs the Host (management UI + proxy + certificate engine) in one container.
-All persistent state lives in the `ghost-data` volume, mounted at `/data`:
+A `compose.yaml` runs the Host (management UI + proxy + certificate engine) and a MySQL
+server (`ghost-proxy-db`) in one project. Persistent state lives in two named volumes:
 
-| Path | Contents |
-|------|----------|
-| `/data/ghost-proxy.db` | SQLite database (host rules, certificates, settings) |
-| `/data/certs/` | Issued PFX files + ACME account key |
+| Volume | Mounted at | Contents |
+|--------|------------|----------|
+| `ghost-data` | `/data` (Host) | Issued PFX files + ACME account key (`/data/certs/`), Data Protection key ring (`/data/secrets/keys/`) |
+| `ghost-db-data` | `/var/lib/mysql` (db) | MySQL data — host rules, certificates, settings, encrypted DNS settings |
+
+Other apps in your stack can share the database: connect at `ghost-proxy-db:3306` on the
+compose network with the same credentials (it is also published on `127.0.0.1:${MYSQL_PORT}`
+for host-side tools).
 
 ### Quickstart
 
 ```bash
-cp .env.example .env    # edit values; .env is git-ignored — keep secrets there
+cp .env.example .env    # set MYSQL_ROOT_PASSWORD + MYSQL_PASSWORD (required); .env is git-ignored
 docker compose up -d
 ```
 
-The management UI is at **http://localhost:8080**. Follow logs with `docker compose logs -f`;
-stop with `docker compose down` (the volume persists across restarts).
+The MySQL credentials initialize the data volume on **first run** — changing them later does
+not alter an existing volume. The management UI is at **http://localhost:8080**. Follow logs
+with `docker compose logs -f`; stop with `docker compose down` (volumes persist across
+restarts).
 
 ### Applying environment variables
 
@@ -125,21 +152,23 @@ Behaviour (verified with Docker Compose v5):
   changes. The flag is not persisted, so repeat `--env-file` on every compose invocation
   (or wrap the commands in a shell alias/function).
 
-Example — DNS-01 challenges via Technitium with production ACME (put in `.env`):
+Example — DNS-01 challenges with production ACME (put in `.env`):
 
 ```bash
-CERTIFICATES_MODE=HostedService
 CERTIFICATES_CHALLENGE_TYPE=Dns01
 ACME_SERVER=LetsEncryptProduction
 ACME_CONTACT_EMAIL=ops@example.com
-TECHNITIUM_SERVER_URL=https://dns.example.com:5380
-TECHNITIUM_TOKEN=your-api-token
-TECHNITIUM_ZONE=example.com
 ```
 
-Runtime-tunable values (renewal threshold, reconcile interval, ACME server, DNS-01 zone/TTL)
-can also be changed later in the **Settings** UI page — those edits are stored in the database
-and take precedence over environment variables.
+The DNS provider itself (Technitium or Cloudflare) is **no longer configured via environment
+variables**: after the first start, open **Settings → DNS** in the management UI and enter the
+provider, credentials, zone and TTL. Secrets entered there are encrypted at rest (ASP.NET Core
+Data Protection, key ring on the `ghost-data` volume), and provider changes hot-apply — no
+restart.
+
+Other runtime-tunable values (renewal threshold, reconcile interval, ACME server/directory/
+contact) can also be changed later in the **Settings** UI page — those edits are stored in the
+database and take precedence over environment variables.
 
 ### Ports
 
@@ -169,36 +198,73 @@ docker compose -f compose.yaml -f services/seq/compose.yaml up -d
 - To ship logs to **your own** Seq instead, skip the fragment and set `SEQ_SERVER_URL`
   (plus `SEQ_API_KEY` if that instance requires it) in `.env`.
 
+### Optional: metrics & dashboards (Prometheus + Grafana)
+
+The Host collects OpenTelemetry metrics (HTTP request rate/duration/status, outbound HTTP
+calls, .NET runtime health, plus certificate-issuance and host-rule metrics). To store and
+visualise them, merge the optional fragment — same project and network, the main stack file is
+untouched:
+
+```bash
+docker compose -f compose.yaml -f services/observability/compose.yaml up -d
+```
+
+This starts three services (all `ghost-proxy`-prefixed):
+
+- **`ghost-proxy-otelcol`** — an OpenTelemetry Collector. The Host pushes metrics to it over
+  OTLP/HTTP (`ghost-proxy-otelcol:4318`, in-network only); it remote-writes them to Prometheus.
+- **`ghost-proxy-prometheus`** — the metrics backend (remote-write receiver, 15-day retention).
+  UI / query API at **http://localhost:9090** (override with `PROMETHEUS_PORT`; localhost-only).
+- **`ghost-proxy-grafana`** — dashboards. UI at **http://localhost:3000** (override with
+  `GRAFANA_PORT`; localhost-only). The Prometheus datasource and the **Ghost.Proxy** dashboard
+  are provisioned automatically — open Grafana and the dashboard is there (anonymous viewer
+  access is enabled for this localhost dev instance; set `GRAFANA_PASSWORD` for the admin login).
+
+The fragment points the Host at the collector by merging in `Observability__Otlp__Endpoint`;
+without it the Host collects metrics but exports nothing. To ship metrics to an **external**
+collector instead, skip the fragment and set `OTEL_ENDPOINT` (e.g. `http://collector:4318`) in
+`.env`.
+
+> The dashboard's PromQL uses standard OpenTelemetry→Prometheus metric names
+> (`http_server_request_duration_seconds_*`, `process_runtime_dotnet_*`,
+> `ghost_proxy_*`). If a panel is empty on your setup, check the exact name in Prometheus
+> (`http://localhost:9090` → Status/Targets, or the metric autocomplete) and adjust the query —
+> unit-suffix conversion can vary slightly by collector version.
+
 ### Notes
 
 - The container runs as **non-root** (uid/gid 1001). Named volumes work out of the box; for
   **bind mounts** on Linux, `chown` the host directory to `1001:1001` first.
-- **Data Protection keys are ephemeral:** they live inside the container
-  (`/app/.aspnet/DataProtection-Keys`), not the `ghost-data` volume. After a rebuild or
-  recreate, a browser holding an older antiforgery cookie logs
-  `The antiforgery token could not be decrypted` once — harmless; the UI re-issues a token.
-  Persisting the keys across recreations is on the backlog.
-- Backup = back up the `ghost-data` volume (database + certificates):
-  `docker run --rm -v ghost-proxy_ghost-data:/data -v "$PWD:/backup" alpine tar czf /backup/ghost-data.tgz -C /data .`
+- **Data Protection keys are persisted** in the `ghost-data` volume (`/data/secrets/keys`) and
+  survive rebuilds/recreations. They encrypt the DNS-provider secrets stored in the database:
+  **back the volume up together with the database**, and note that losing it makes stored
+  secrets undecryptable (re-enter them in Settings → DNS).
+- Backup = back up **both** volumes (`ghost-data` — certificates + key ring — and
+  `ghost-db-data` — the database):
+  `docker run --rm -v ghost-proxy_ghost-data:/data -v ghost-proxy_ghost-db-data:/db -v "$PWD:/backup" alpine tar czf /backup/ghost-proxy-backup.tgz -C /data . -C /db .`
 - The optional **Azure Functions executor is not containerized**: the upstream
   `dotnet-isolated` image has no arm64 manifest, and `AzureFunction` mode targets Azure anyway.
-  Deploy `Ghost.Proxy.Functions` to Azure (or run it locally with Functions Core Tools) and
-  point the Host at the same Service Bus queue (`SERVICE_BUS_CONNECTION`, `SERVICE_BUS_QUEUE`)
-  and database.
+  Deploy `Ghost.Proxy.Functions` to Azure (or run it locally with Functions Core Tools / a
+  custom container) and point it at the same Service Bus queue (`SERVICE_BUS_CONNECTION`,
+  `SERVICE_BUS_QUEUE`), the **same MySQL database**, and the **same Data Protection key ring**
+  (a shared file-system path, or `Secrets:KeyRing:Provider=AzureBlob` for Azure-native
+  deployments — see [Configuration](#configuration)).
 
 ## Configuration
 
 Configuration is **BYO**: `appsettings.json`, environment variables, or Docker. The standard
 `__` double-underscore convention maps to sections, e.g. `Certificates__Mode=HostedService`.
-Keep secrets (connection strings, DNS tokens, PFX password) in environment variables or user
-secrets — never commit them. For the container stack and how to apply environment variables
-(`.env`, `environment:`, shell), see the [Docker](#docker) section.
+Keep secrets (connection strings, PFX password, Service Bus connection) in environment
+variables or user secrets — never commit them. DNS-provider credentials are an exception: they
+are entered in the management UI and stored **encrypted** in the database (see
+[Secrets](#secrets-section-data-protection-key-ring)). For the container stack and how to
+apply environment variables (`.env`, `environment:`, shell), see the [Docker](#docker) section.
 
 ### Connection string
 
 | Key | Default | Purpose |
 |-----|---------|---------|
-| `ConnectionStrings:GhostProxy` | `Data Source=ghost-proxy.db` | SQLite database for rules, certificates and settings |
+| `ConnectionStrings:GhostProxy` | *(required)* | MySQL connection string for rules, certificates and settings — e.g. `Server=localhost;Port=3306;Database=ghost_proxy;User Id=ghost;Password=…`. The app fails fast at startup if it is missing. |
 
 ### `Certificates` section
 
@@ -221,17 +287,43 @@ secrets — never commit them. For the container stack and how to apply environm
 | `RenewalThresholdDays` | `30` | Renew when expiry is within this window |
 | `ValidationPollSeconds` / `ValidationTimeoutMinutes` | `5` / `5` | ACME validation polling |
 
-### `Dns:Technitium` section (DNS-01)
+### `Secrets` section (Data Protection key ring)
 
-| Key | Purpose |
-|-----|---------|
-| `ServerUrl` | Technitium server URL (required) |
-| `Token` | API token — **or** configure `User` + `Password` and a token is created automatically |
-| `Zone` | Optional DNS zone for TXT challenge records |
-| `TtlSeconds` | Optional TXT record TTL (0 omits it) |
+DNS-provider secrets stored in the database (Technitium token/user/password, Cloudflare token)
+are encrypted with [ASP.NET Core Data
+Protection](https://learn.microsoft.com/aspnet/core/security/data-protection/introduction),
+and the key ring storage is configurable:
 
-> The zone must be **publicly resolvable** for DNS-01 validation — the Technitium server itself
-> may stay private (see [Certificate issuance](#certificate-issuance)).
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `KeyRing:Provider` | `FileSystem` | `FileSystem` \| `AzureBlob` |
+| `KeyRing:Path` | — | Required for `FileSystem`: key ring directory. Keep it away from the database (compose uses `/data/secrets/keys`; development defaults to `secrets/keys` under the project). The app fails fast if it is missing when `Provider=FileSystem`. |
+| `KeyRing:AzureBlob:Url` | — | For `AzureBlob`: full blob URI. Authenticated with `DefaultAzureCredential` (managed identity, Azure CLI or environment credentials). |
+| `KeyRing:AzureBlob:ConnectionString` | — | Alternative to `Url`: blob connection string (used with `ContainerName` + `BlobName`). |
+| `KeyRing:AzureBlob:ContainerName` / `BlobName` | — | Required with the connection-string form. |
+| `KeyRing:AzureKeyVault:KeyIdentifier` | — | Optional hardening: wrap the key ring keys with an Azure Key Vault key (`DefaultAzureCredential`). |
+
+> The key ring must be **shared by every process** that reads the DNS settings (Host and the
+> Functions executor when in `AzureFunction` mode) and must **survive restarts** — losing it
+> makes stored DNS secrets undecryptable (re-enter them in Settings → DNS). The application
+> name is fixed (`Ghost.Proxy`), so Host and Functions share a key ring automatically when
+> pointed at the same storage.
+
+### DNS provider (database-backed)
+
+The DNS provider is **not** configured in appsettings/environment anymore. After the first
+start, open **Settings → DNS** in the management UI and choose the provider, credentials,
+challenge zone and TTL:
+
+- **Technitium** — server URL, API token (or user + password; a token is created
+  automatically), zone, TTL. The zone must be **publicly resolvable** for DNS-01 validation —
+  the Technitium server itself may stay private (see
+  [Certificate issuance](#certificate-issuance)).
+- **Cloudflare** — scoped API token (Zone / DNS / Edit, restricted to the challenge zone),
+  zone by name or id (name resolution needs Zone / Zone / Read), TTL (0 = automatic).
+
+Secret fields are write-only: a blank field keeps the stored value; "Clear DNS settings"
+deletes the stored row. Provider and settings changes **hot-apply** — no restart.
 
 ### Logging (Serilog)
 
@@ -249,11 +341,29 @@ section is superseded and removed — these defaults are now configured in code.
 Docker: set `SEQ_SERVER_URL` / `SEQ_API_KEY` in `.env` for an external Seq, or run the bundled
 instance — see [Docker → Optional: Seq log server](#optional-seq-log-server).
 
+### Metrics (OpenTelemetry)
+
+The Host collects metrics through OpenTelemetry and exports them over **OTLP** when an endpoint
+is configured. Instrumentation: ASP.NET Core (HTTP server requests), `HttpClient` (outbound
+calls), the .NET runtime (GC, thread pool, exceptions), and app-defined `GhostProxyMetrics`
+(certificate issuance by outcome, host-rule count). When no endpoint is set, meters are still
+collected but nothing is exported (no overhead beyond the instruments themselves).
+
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `Observability:Otlp:Endpoint` | *(empty)* | OTLP endpoint (e.g. `http://ghost-proxy-otelcol:4318`). When set, metrics are pushed there (env: `Observability__Otlp__Endpoint`) |
+
+Docker: use the bundled Prometheus + Grafana stack, or set `OTEL_ENDPOINT` in `.env` for an
+external collector — see
+[Docker → Optional: metrics & dashboards](#optional-metrics--dashboards-prometheus--grafana).
+
 ### Example
 
 ```jsonc
 {
-  "ConnectionStrings": { "GhostProxy": "Data Source=ghost-proxy.db" },
+  "ConnectionStrings": {
+    "GhostProxy": "Server=localhost;Port=3306;Database=ghost_proxy;User Id=ghost;Password=…"
+  },
   "Certificates": {
     "Mode": "HostedService",
     "Challenge": { "Type": "Dns01" },
@@ -261,7 +371,9 @@ instance — see [Docker → Optional: Seq log server](#optional-seq-log-server)
     "Storage": { "CertificateDirectory": "certs" },
     "Tls": { "Enabled": true, "Port": 5443 }
   },
-  "Dns": { "Technitium": { "ServerUrl": "https://dns.example.com:5380", "Zone": "example.com" } }
+  "Secrets": {
+    "KeyRing": { "Provider": "FileSystem", "Path": "/data/secrets/keys" }
+  }
 }
 ```
 
@@ -284,10 +396,12 @@ validation timeout); while issuance is genuinely in progress it is refused.
 
 **DNS-01 requires public DNS.** Let's Encrypt validates challenges from the internet: the zone
 holding `_acme-challenge.<hostname>` must be **publicly resolvable** — delegated in the parent
-zone to an internet-reachable server that serves the same records. Your Technitium server can
-live on a private network (the Host only needs to reach its API), but without a public
-delegation, validation fails with `No TXT record found` even though the record write succeeds.
-Quick check — add any TXT record to the zone in Technitium, then resolve it publicly:
+zone to an internet-reachable authoritative server. With the **Cloudflare** provider this is
+satisfied automatically for zones hosted there (challenge TXT records are written straight into
+the public zone). With **Technitium**, the server can live on a private network (the Host only
+needs to reach its API), but its zone must additionally be delegated to internet-reachable
+servers — otherwise validation fails with `No TXT record found` even though the record write
+succeeds. Quick check — add any TXT record to the zone, then resolve it publicly:
 
 ```bash
 dig +short TXT <record-name> @8.8.8.8    # empty / NXDOMAIN ⇒ not publicly visible
@@ -295,12 +409,36 @@ dig +short TXT <record-name> @8.8.8.8    # empty / NXDOMAIN ⇒ not publicly vis
 
 To run the Functions executor, copy
 `src/Ghost.Proxy.Functions/local.settings.sample.json` to `local.settings.json`, fill in the
-Service Bus connection and queue, and point it at the **same** SQLite database and certificate
-directory as the Host.
+Service Bus connection and queue, and point it at the **same** MySQL database and certificate
+directory as the Host — plus the **same Data Protection key ring** (file-system path, or
+`Secrets:KeyRing:Provider=AzureBlob`; see [Configuration](#configuration)). Only DNS-01 works
+in this mode, so also configure the DNS provider in the UI (**Settings → DNS**).
+
+## Certificate history
+
+Every notable certificate lifecycle event is appended to a database-backed history log
+(`CertificateEvents`), so you can review what happened — and *why* a certificate failed — without
+digging through external logs (Seq, console). Events recorded:
+
+- **requested** — a certificate was requested or re-requested (re-requests note the previous status);
+- **processing** — a worker claimed the certificate and began issuance;
+- **issued** — issuance succeeded (the message carries the expiry and serial number);
+- **failed** — issuance failed (the message carries the error);
+- **retry forced** — an operator reset a failed / issued / stale row;
+- **deleted** — the certificate was deleted.
+
+History is **append-only and outlives the certificate**: deleting a certificate keeps its events
+(the hostname is denormalised onto each row), so past issues stay reviewable. Writes are
+best-effort — a failure to record an event is logged but never fails or rolls back the certificate
+operation itself.
+
+View it in the UI at **`/certificate-history`** (all recent events, filterable by hostname / event
+type), or expand **History** on any row of the **`/certificates`** page. The same data is available
+via the API (see below).
 
 ## Management UI & API
 
-UI pages: `/` (host rules), `/certificates`, `/settings` — all editable at runtime.
+UI pages: `/` (host rules), `/certificates`, `/certificate-history`, `/settings` — all editable at runtime.
 
 A minimal JSON API mirrors the UI (useful for scripting):
 
@@ -314,19 +452,28 @@ A minimal JSON API mirrors the UI (useful for scripting):
 | `POST /_ghost/certificates` | Request a certificate (`hostname`) |
 | `POST /_ghost/certificates/{id}/retry` | Force-retry issuance (failed / stuck certificates) |
 | `DELETE /_ghost/certificates/{id}` | Delete a certificate (and its PFX) |
+| `GET /_ghost/certificates/{id}/history` | Request/issuance history for one certificate (kept after deletion) |
+| `GET /_ghost/certificate-history` | Recent history events across all certificates |
 
 ## Runtime settings (database-backed)
 
-The `/settings` page manages a single-row `AppSettings` table. A blank field means "inherit".
-Precedence is **database override → appsettings/environment → code default**, resolved at the
-point of use, so these values **hot-apply** without a restart:
+The `/settings` page manages two single-row database tables:
+
+**Certificate settings** (`AppSettings`) — a blank field means "inherit". Precedence is
+**database override → appsettings/environment → code default**, resolved at the point of use,
+so these values **hot-apply** without a restart:
 
 - Renewal threshold (days) and reconcile interval (minutes)
 - ACME server, custom directory URL, contact email
-- DNS-01 zone and TTL
 
-Secrets (Service Bus connection string, DNS credentials, PFX password) and startup-only
-settings (execution mode, challenge type, TLS listener, storage paths) deliberately stay in
+**DNS provider settings** (`DnsSettings`) — provider (Technitium or Cloudflare), credentials,
+challenge zone and TTL for DNS-01. The active provider is resolved at use time, so changes
+**hot-apply** with no restart. Secret fields are write-only (blank keeps the stored value) and
+are **encrypted at rest** with ASP.NET Core Data Protection — the database alone never reveals
+them (see [Secrets](#secrets-section-data-protection-key-ring)).
+
+Remaining secrets (Service Bus connection string, PFX password) and startup-only settings
+(execution mode, challenge type, TLS listener, storage paths) deliberately stay in
 appsettings/environment and are shown read-only on the settings page.
 
 ## Development
@@ -345,10 +492,23 @@ workflow live in [`AGENTS.md`](AGENTS.md) and [`docs/agent/`](docs/agent/).
 Pre-production:
 
 - The Technitium provider and ACME flow are exercised against a **live Technitium server and
-  Let's Encrypt staging** (DNS-01 record writes + order/authorization polling work); full
-  issuance additionally requires **public DNS delegation** for the challenge zone (see
+  Let's Encrypt staging** (DNS-01 record writes + order/authorization polling work); the
+  Cloudflare provider is implemented and unit-tested but not yet exercised against a live
+  zone. Full issuance additionally requires **public DNS** for the challenge zone (see
   [Certificate issuance](#certificate-issuance)).
+- The MySQL switch, database-backed DNS settings, the Data Protection key ring and the new
+  **EF Core migrations** (applied by the Host at startup) have not yet been verified end-to-end in
+  Docker — the compose stack needs one `docker compose up -d` smoke test.
+- The OpenTelemetry metrics stack (the `services/observability` Collector + Prometheus +
+  Grafana fragment) is newly added and **not yet smoke-tested in Docker** — the compose
+  config, OTLP wiring and dashboard are in place, but the runtime flow (metrics landing in
+  Prometheus and rendering in Grafana) is unverified. Dashboard PromQL metric names follow the
+  standard OTel→Prometheus conversion and may need a tweak per collector version.
 - Single-node deployment; multi-node/HA is TBD.
 - The management UI has **no authentication/authorization** yet.
-- Schema bootstraps with EF Core `EnsureCreated` (+ a startup guard for the settings table);
-  proper migrations are on the backlog.
+- Schema is managed with **EF Core migrations** — the Host applies them at startup (`MigrateAsync`).
+  `InitialCreate` baselines the pre-existing tables and `AddCertificateEventHistory` adds the
+  certificate history log. A database created by the old `EnsureCreated` bootstrap (no
+  `__EFMigrationsHistory` table) needs a one-time baseline before `Migrate` will run on it. Unit
+  tests still run against an embedded SQLite stand-in via `EnsureCreated` (not the MySQL
+  migrations) — a MySQL integration-test pass is on the backlog.

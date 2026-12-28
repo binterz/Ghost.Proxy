@@ -11,7 +11,11 @@ public class GhostProxyDbContext(DbContextOptions<GhostProxyDbContext> options) 
 
     public DbSet<ManagedCertificate> ManagedCertificates => Set<ManagedCertificate>();
 
+    public DbSet<CertificateEvent> CertificateEvents => Set<CertificateEvent>();
+
     public DbSet<AppSettings> AppSettings => Set<AppSettings>();
+
+    public DbSet<DnsSettings> DnsSettings => Set<DnsSettings>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -33,9 +37,27 @@ public class GhostProxyDbContext(DbContextOptions<GhostProxyDbContext> options) 
             entity.HasIndex(c => c.Hostname);
         });
 
+        modelBuilder.Entity<CertificateEvent>(entity =>
+        {
+            entity.ToTable("CertificateEvents");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Hostname).IsRequired();
+            entity.Property(e => e.Message);
+            entity.Property(e => e.EventType);
+            // No FK to ManagedCertificates: history must outlive the certificate row.
+            entity.HasIndex(e => e.CertificateId);
+            entity.HasIndex(e => e.Timestamp);
+        });
+
         modelBuilder.Entity<AppSettings>(entity =>
         {
             entity.ToTable("AppSettings");
+            entity.HasKey(s => s.Id);
+        });
+
+        modelBuilder.Entity<DnsSettings>(entity =>
+        {
+            entity.ToTable("DnsSettings");
             entity.HasKey(s => s.Id);
         });
     }

@@ -59,32 +59,89 @@ you finish or discover work.
       `CertificateService.ForceRetryAsync` + `POST /_ghost/certificates/{id}/retry` — resets
       `Failed` / `Issued` / stale-`Renewing` rows to `Pending` and re-publishes the work item;
       in-progress issuance refused. Build + tests + format green.
+- [x] **Cloudflare DNS provider + selection:** `Dns:Cloudflare` (scoped API token; zone by
+      name — resolved once and cached — or `ZoneId`; TXT set = list + transactional
+      `dns_records/batch` replace, delete = value match) behind `IDnsProvider`; the settings
+      page shows the active provider. Build + tests + format green; not yet exercised against
+      a live zone.
+- [x] **MySQL-only persistence + database-backed DNS settings + encrypted secrets:** EF Core
+      moved from SQLite to MySQL (`UseMySQL`); `ConnectionStrings:GhostProxy` required
+      (fail-fast). New `DnsSettings` table + `DnsSettingsService`; `ConfiguredDnsProvider`
+      resolves the provider (Technitium/Cloudflare) from the DB at use time with a snapshot
+      cache — hot-applies, no restart. Settings page gains a DNS section (write-only secret
+      fields, clear action); `AppSettings.Dns01Zone/Dns01TtlSeconds` removed. Secrets
+      encrypted with ASP.NET Core Data Protection; key ring storage configurable
+      (`Secrets:KeyRing:*`: FileSystem default / AzureBlob / optional Key Vault wrapping;
+      app name `Ghost.Proxy` shared by Host + Functions). `Dns:*` config and env vars removed;
+      `AddGhostProxyDns()` is config-free. Compose stack gains `ghost-proxy-db` (mysql:8.4,
+       healthcheck, `ghost-db-data` volume, `MYSQL_*` env). Tests keep an embedded SQLite
+       stand-in; production has no SQLite. Build + tests (107) + format green; **compose smoke
+       test pending** (Docker credentials unavailable in this environment).
+- [x] **OpenTelemetry metrics + Prometheus/Grafana dashboard:** `AddOpenTelemetry().WithMetrics(...)`
+       in the Host (ASP.NET Core / `HttpClient` / .NET runtime instrumentation) + app-defined
+       `GhostProxyMetrics` (cert-issuance counter by outcome, host-rule-count gauge) in Core,
+       registered via `AddGhostCertificateIssuance` (both composition roots). OTLP export gated by
+       `Observability:Otlp:Endpoint` (empty = collect-only). `services/observability/compose.yaml`
+       opt-in fragment: OTel Collector (OTLP → remote-write) + Prometheus
+       (`--web.enable-remote-write-receiver`, 15-day retention) + Grafana (provisioned datasource +
+        Ghost.Proxy dashboard). Build + tests (107) + format green; **not yet Docker-smoke-tested**
+        (no Docker credentials in this environment).
+- [x] **EF Core migrations (replaces `EnsureCreated`):** schema evolution now uses migrations —
+      `InitialCreate` (baselines HostRules / ManagedCertificates / AppSettings / DnsSettings) +
+      `AddCertificateEventHistory` (new `CertificateEvents` table); the Host applies pending
+      migrations at startup (`MigrateAsync`). Adds `Microsoft.EntityFrameworkCore.Design` +
+      design-time `GhostProxyDbContextFactory` to Core for `dotnet ef` tooling. Verified:
+      `dotnet ef migrations script` emits the full schema + history inserts. Tests still use
+      `EnsureCreated` on SQLite. Build + tests (114) + format green.
+- [x] **Certificate request/issuance history:** `CertificateEvent`/`CertificateEventType` in Core
+      (`CertificateEvents` table; no FK on `CertificateId`, hostname denormalised — history
+      survives certificate deletion); best-effort writes via `CertificateHistoryService` from
+      `CertificateService` (requested / retry-forced / deleted) and `CertificateWorker`
+      (processing / issued / failed); new `/certificate-history` UI page + expandable History rows
+      on `/certificates`; API `GET /_ghost/certificate-history` +
+      `GET /_ghost/certificates/{id}/history`. 7 new tests (114 total). Build + tests + format green.
 
 ## Next
 
+- **Smoke-test the new compose stack end-to-end** (pending — the agent's shell has no Docker
+  credentials; `docker compose config -q` passes, runtime not yet verified): `up`, MySQL schema
+  creation **via the new EF Core migrations** (`__EFMigrationsHistory` + all five tables),
+  Settings → DNS save → encrypted at rest → decrypt round-trip, key ring persistence across
+  container recreate, then `down`/`up` and re-check.
+- **Smoke-test the observability stack** (`services/observability` fragment, pending — the
+  agent's shell has no Docker credentials): merge it with the main stack, confirm the Host's OTLP
+  metrics reach the Collector → Prometheus (check `http://localhost:9090` targets + a few metric
+  names) and render in the Grafana dashboard (`http://localhost:3000`). Adjust any dashboard
+  PromQL whose metric name/unit suffix differs from the collector's OTel→Prometheus conversion.
+  (Fixed 2026-12-21: the fragment's bind-mount sources resolve against the **project directory**,
+  not the fragment dir — all four now carry the `services/observability/` prefix; sanity-check
+  with `docker compose config`.)
 - Verify the full ACME flow against Let's Encrypt **staging** — partially done 2026-12-19:
   Technitium TXT add/delete verified against a **live server** (HTTP 200 during issuance
   attempts) and the ACME order/authorization flow runs; issuance currently fails with
   `No TXT record found` because the test zone is not **publicly delegated** (LE validates
-  from the internet). Blocked on public DNS — documented in README → Certificate issuance;
-  re-verify once the zone is publicly resolvable.
+  from the internet). The blocker is public DNS: point DNS-01 at a **Cloudflare-hosted zone**
+  (configure the Cloudflare provider in Settings → DNS) and re-verify end-to-end, or delegate
+  the Technitium zone publicly — README → Certificate issuance. Re-verify also after the move
+  to database-backed DNS settings (the live check predates it).
 - Run the Functions project against a real (or emulator) Service Bus queue and a shared
-  SQLite DB + cert directory with the Host; confirm work-item round-trip.
+  MySQL DB + cert directory + Data Protection key ring with the Host; confirm work-item
+  round-trip.
 - Verify HTTPS termination end-to-end (issue a cert for a local hostname, confirm Kestrel
   serves it via SNI).
-- Replace `EnsureCreated` + table guard with proper **EF Core migrations** (schema evolution
-  for `AppSettings` and anything after it).
 
 ## Later / ideas
 
 - Container healthcheck: add a `/healthz` endpoint to the Host and wire it into
   `compose.yaml` (the runtime image has no curl/wget, so a healthcheck needs an endpoint).
-- Persist ASP.NET **Data Protection keys** in Docker (currently ephemeral under
-  `/app/.aspnet/DataProtection-Keys` — antiforgery tokens invalidate across recreations;
-  surface a `/data`-backed key directory).
+- MySQL integration-test pass: unit tests currently run on an embedded SQLite stand-in; add a
+  Testcontainers-backed (or similar) MySQL suite for provider/persistence behaviour that
+  differs between providers.
+- Certificate history retention: `CertificateEvents` is append-only with no pruning — consider
+  capping rows (e.g. newest N per certificate, or delete events older than X days) as it grows.
 - Revisit containerizing the Functions executor if/when the upstream `dotnet-isolated`
   image ships an arm64 manifest (or provide an amd64-only compose profile for x86 hosts).
-- Additional DNS providers beyond Technitium.
+- Additional DNS providers beyond Technitium/Cloudflare (e.g. Route53, GoDaddy).
 - Timer-triggered reconciliation in the Functions executor (today, AzureFunction mode
   relies on the Host publishing `reconcile`/`issue` work items).
 - Auto-provision `ManagedCertificate` rows from `HostRule` entries (certificates are
@@ -93,9 +150,9 @@ you finish or discover work.
 - Polish: input validation, authn/z on the management UI, audit logging.
 - Harden the bundled Seq fragment for anything beyond localhost (API key / authentication,
   TLS), or drop it in favour of `SEQ_SERVER_URL` against a managed instance.
-- Observability follow-ups (candidates, not started): OpenTelemetry exporter for
-  metrics/traces against a self-hosted stack (e.g. Grafana/Prometheus), request correlation
-  IDs flowing through YARP, and the `/healthz` endpoint listed above.
+- Observability follow-ups (candidates): OpenTelemetry **traces** exporter (metrics are done —
+  see Now), request correlation IDs flowing through YARP, and the `/healthz` endpoint listed
+  above.
 - More DB-backed settings (e.g. per-rule advanced options: timeouts, headers, load
   balancing) as the domain grows.
 

@@ -50,22 +50,28 @@ with.**
 - Proxy type: **reverse proxy**, engine = **YARP**.
 - Protocols: HTTP/1.1, HTTP/2, HTTP/3, WebSocket (raw TCP out of scope for now).
 - Deliverable: YARP wrapper + management UI + dynamic config + cert/DNS automation.
-- Certificates: Let's Encrypt via ACME, with **staging** support; DNS-01 via
-  **Technitium** first, pluggable for more DNS providers later.
+- Certificates: Let's Encrypt via ACME, with **staging** support; DNS-01 via a pluggable
+  `IDnsProvider` — **Technitium** and **Cloudflare** implemented; the provider is selected
+  and configured in the management UI (database-backed `DnsSettings`, credentials encrypted
+  at rest with ASP.NET Core Data Protection).
 - App config: BYO (appsettings / env / docker).
 
 ## Open questions
 
 - [x] Project structure — **resolved:** modular `Core` / `Certificates` / `Dns` / `Host`
       (+ `Functions` executor).
-- [x] Storage backend — **resolved:** everything relational lives in the same SQLite /
+- [x] Storage backend — **resolved:** everything relational lives in the same **MySQL** /
       EF Core database (host rules + `ManagedCertificates` + the single-row `AppSettings`
-      runtime-settings overrides). Issued certificates are stored as PFX files on disk
-      (`Certificates:Storage:CertificateDirectory`). Secrets (DNS credentials, Service Bus
-      connection string, PFX password) and startup-only settings stay configuration-driven
-      (appsettings / env); safe runtime-tunable values (renewal threshold, reconcile
-      interval, ACME server/directory/contact, DNS-01 zone/TTL) are DB-backed and
-      hot-applied via the settings UI.
+      runtime-settings overrides + the single-row `DnsSettings` provider config), so other
+      apps in the compose stack can share the database. Issued certificates are stored as
+      PFX files on disk (`Certificates:Storage:CertificateDirectory`). DNS-provider
+      credentials are stored in the database **encrypted at rest** (ASP.NET Core Data
+      Protection key ring — `Secrets:KeyRing:*`, FileSystem default or Azure Blob, optional
+      Key Vault wrapping); other secrets (Service Bus connection string, PFX password) and
+      startup-only settings stay configuration-driven (appsettings / env). Safe
+      runtime-tunable values (renewal threshold, reconcile interval, ACME
+      server/directory/contact) are DB-backed and hot-applied via the settings UI, as are
+      DNS-provider changes (resolved at use time).
 - [x] UI framework — **resolved:** Blazor Server (implemented).
 - [x] ACME client library choice — **resolved:** **Certes 4.1.0** (Let's Encrypt + staging,
       HTTP-01 and DNS-01).

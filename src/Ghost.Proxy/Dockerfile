@@ -14,8 +14,8 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
 
-# All persistent state (SQLite database, PFX store, ACME account key) lives under /data,
-# owned by the non-root runtime user so named volumes work out of the box.
+# All persistent state (PFX store, ACME account key, Data Protection key ring) lives under
+# /data, owned by the non-root runtime user so named volumes work out of the box.
 RUN set -eux; \
     getent group ghost || groupadd --gid 1001 ghost; \
     getent passwd ghost || useradd --uid 1001 --gid ghost --no-create-home --shell /usr/sbin/nologin ghost; \

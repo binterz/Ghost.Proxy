@@ -97,13 +97,19 @@ public class CertificateServiceCollectionExtensionsTests
 
     private static ServiceProvider BuildProvider(Dictionary<string, string?> settings)
     {
+        // Persistence is registered for DI completeness (CertificateService resolves the
+        // DbContext factory); nothing here connects to the database.
+        settings["ConnectionStrings:GhostProxy"] =
+            "Server=localhost;Port=3306;Database=ghost_di_tests;User Id=ghost;Password=not-real";
+        settings["Secrets:KeyRing:Path"] = Path.Combine(Path.GetTempPath(), "ghost-proxy-di-tests-keys");
+
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(settings)
             .Build();
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddGhostProxyPersistence("Data Source=ghost-di-tests.db");
+        services.AddGhostProxyPersistence(configuration);
         services.AddSingleton<FakeDnsProvider>();
         services.AddSingleton<IDnsProvider>(sp => sp.GetRequiredService<FakeDnsProvider>());
         services.AddGhostCertificateIssuance(configuration);

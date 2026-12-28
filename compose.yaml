@@ -12,14 +12,23 @@ services:
       - "${GHOST_HTTP_PORT:-8080}:8080"
       - "${GHOST_TLS_PORT:-5443}:5443"
     environment:
-      # All persistent state lives under /data (named volume below).
-      ConnectionStrings__GhostProxy: "Data Source=/data/ghost-proxy.db"
+      # Database (MySQL) — shared by the Host and (when used) the AzureFunction executor.
+      # Other apps in your stack can connect at ghost-proxy-db:3306 with the same credentials.
+      ConnectionStrings__GhostProxy: "Server=ghost-proxy-db;Port=3306;Database=${MYSQL_DATABASE:-ghost_proxy};User Id=${MYSQL_USER:-ghost};Password=${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env}"
+
+      # Data Protection key ring — encrypts the DNS-provider secrets stored in the database.
+      # Keep it on the ghost-data volume, away from the database.
+      Secrets__KeyRing__Provider: FileSystem
+      Secrets__KeyRing__Path: /data/secrets/keys
+
+      # All other persistent state (PFX store, ACME account key) lives under /data.
       Certificates__Acme__AccountKeyPath: /data/certs/acme-account.key
       Certificates__Storage__CertificateDirectory: /data/certs
       Certificates__Tls__Port: "5443"
 
       # Tunables — override via .env / environment (see .env.example).
       Certificates__Mode: "${CERTIFICATES_MODE:-HostedService}"
+      # Http01 | Dns01 — for Dns01, configure the DNS provider in the UI (Settings → DNS).
       Certificates__Challenge__Type: "${CERTIFICATES_CHALLENGE_TYPE:-Http01}"
       Certificates__Acme__Server: "${ACME_SERVER:-LetsEncryptStaging}"
       Certificates__Acme__ContactEmail: "${ACME_CONTACT_EMAIL:-}"
@@ -29,27 +38,51 @@ services:
       Certificates__ServiceBus__ConnectionString: "${SERVICE_BUS_CONNECTION:-}"
       Certificates__ServiceBus__QueueName: "${SERVICE_BUS_QUEUE:-certificate-work}"
 
-      # DNS-01 (Technitium) — required when Certificates__Challenge__Type=Dns01.
-      Dns__Technitium__ServerUrl: "${TECHNITIUM_SERVER_URL:-}"
-      Dns__Technitium__Token: "${TECHNITIUM_TOKEN:-}"
-      Dns__Technitium__User: "${TECHNITIUM_USER:-}"
-      Dns__Technitium__Password: "${TECHNITIUM_PASSWORD:-}"
-      Dns__Technitium__Zone: "${TECHNITIUM_ZONE:-}"
-      Dns__Technitium__TtlSeconds: "${TECHNITIUM_TTL_SECONDS:-0}"
-
       # Seq structured logging — optional; empty means console logging only.
       # Set SEQ_SERVER_URL for an external Seq, or use the bundled instance:
       # docker compose -f compose.yaml -f services/seq/compose.yaml up -d
       Serilog__Seq__ServerUrl: "${SEQ_SERVER_URL:-}"
       Serilog__Seq__ApiKey: "${SEQ_API_KEY:-}"
+
+      # OpenTelemetry metrics — optional; empty means meters are collected but nothing is
+      # exported. Set OTEL_ENDPOINT for an external collector, or use the bundled stack:
+      # docker compose -f compose.yaml -f services/observability/compose.yaml up -d
+      Observability__Otlp__Endpoint: "${OTEL_ENDPOINT:-}"
     volumes:
       - ghost-data:/data
+    depends_on:
+      ghost-proxy-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ghost-proxy-db:
+    container_name: ghost-proxy-db
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in .env}"
+      MYSQL_DATABASE: "${MYSQL_DATABASE:-ghost_proxy}"
+      MYSQL_USER: "${MYSQL_USER:-ghost}"
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env}"
+    ports:
+      # localhost-only — for host-side tools and apps outside this compose project.
+      # Stack-internal services connect at ghost-proxy-db:3306 (no published port needed).
+      - "127.0.0.1:${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - ghost-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
     restart: unless-stopped
 
 # The Azure Functions executor is intentionally not part of this stack: the upstream
 # dotnet-isolated image has no arm64 manifest, and AzureFunction mode targets Azure.
-# Deploy Ghost.Proxy.Functions to Azure (or run it with Functions Core Tools) and point
-# the Host at the same Service Bus queue + database.
+# Deploy Ghost.Proxy.Functions to Azure (or run it with Functions Core Tools / a custom
+# container) and point it at the same database — and, when using the file-system key ring,
+# the same Data Protection key ring directory (Secrets__KeyRing__Path).
 
 volumes:
   ghost-data:
+  ghost-db-data:
