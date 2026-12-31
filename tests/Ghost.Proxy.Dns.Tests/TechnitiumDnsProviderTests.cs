@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
+using Ghost.Proxy.Core.Dns;
 using Ghost.Proxy.Dns.Technitium;
 using Microsoft.Extensions.Logging.Abstractions;
 using static Ghost.Proxy.Dns.Tests.TestHttp;
@@ -9,6 +11,190 @@ namespace Ghost.Proxy.Dns.Tests;
 public class TechnitiumDnsProviderTests
 {
     private const string TokenName = "Ghost.Proxy";
+
+    [Fact]
+    public async Task ListRecords_ReadsConfiguredZoneAndMarksUnsupportedTypesReadOnly()
+    {
+        var handler = new FakeHttpMessageHandler(_ => Json("""{"status":"ok","response":{"response":{"records":[{"name":"www.example.com","type":"A","ttl":300,"rData":{"ipAddress":"192.0.2.1"}},{"name":"example.com","type":"MX","ttl":3600,"rData":{"exchange":"mail.example.com","preference":10}},{"name":"example.com","type":"SOA","ttl":3600,"rData":{"primaryNameServer":"ns.example.com"}}]}}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "test-token";
+            options.Zone = "example.com";
+        });
+
+        var records = await provider.ListRecordsAsync();
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("/api/zones/records/get", request.RequestUri!.AbsolutePath);
+        AssertQuery(request, "domain", "example.com");
+        AssertQuery(request, "zone", "example.com");
+        AssertQuery(request, "listZone", "true");
+        Assert.Collection(records,
+            record =>
+            {
+                Assert.Equal("192.0.2.1", record.Content);
+                Assert.True(record.IsEditable);
+            },
+            record =>
+            {
+                Assert.Equal("mail.example.com", record.Content);
+                Assert.Equal(10, record.Priority);
+                Assert.True(record.IsEditable);
+            },
+            record => Assert.False(record.IsEditable));
+    }
+
+    [Fact]
+    public async Task CreateRecord_MxIncludesExchangeAndPreferenceWithoutReplacingSet()
+    {
+        var handler = new FakeHttpMessageHandler(_ => Json("""{"status":"ok","response":{}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "test-token";
+            options.Zone = "example.com";
+        });
+
+        await provider.CreateRecordAsync(new DnsRecordInput("example.com", "MX", "mail.example.com", 3600, 20, null));
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        Assert.Equal("/api/zones/records/add", request.RequestUri!.AbsolutePath);
+        AssertQuery(request, "exchange", "mail.example.com");
+        AssertQuery(request, "preference", "20");
+        AssertQuery(request, "overwrite", "false");
+    }
+
+    [Fact]
+    public async Task UpdateRecord_TargetsExistingValueAndUpdatesOnlyThatRecord()
+    {
+        const string recordResponse = """{"status":"ok","response":{"records":[{"name":"www.example.com","type":"A","ttl":300,"rData":{"ipAddress":"192.0.2.1"}}]}}""";
+        var handler = new FakeHttpMessageHandler(request => request.Method == HttpMethod.Get
+            ? Json(recordResponse)
+            : Json("""{"status":"ok","response":{}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "test-token";
+            options.Zone = "example.com";
+        });
+        var existing = Assert.Single(await provider.ListRecordsAsync());
+
+        await provider.UpdateRecordAsync(existing.Id, new DnsRecordInput(
+            "www.example.com", "A", "192.0.2.2", 120, null, null));
+
+        var update = handler.Requests[^1];
+        Assert.Equal("/api/zones/records/update", update.RequestUri!.AbsolutePath);
+        AssertQuery(update, "domain", "www.example.com");
+        AssertQuery(update, "ipAddress", "192.0.2.1");
+        AssertQuery(update, "newIpAddress", "192.0.2.2");
+        AssertQuery(update, "ttl", "120");
+        Assert.Equal("Bearer test-token", update.Headers.Authorization?.ToString());
+    }
+
+    [Theory]
+    [InlineData("AAAA", "ipAddress", "newIpAddress", "2001:db8::1", "2001:db8::2")]
+    [InlineData("CNAME", "cname", "newCname", "origin.example.com", "new-origin.example.com")]
+    [InlineData("TXT", "text", "newText", "old-value", "new-value")]
+    public async Task UpdateRecord_UsesTypeSpecificValueParameters(
+        string type,
+        string oldParameter,
+        string newParameter,
+        string oldContent,
+        string newContent)
+    {
+        var recordResponse = JsonSerializer.Serialize(new
+        {
+            status = "ok",
+            response = new
+            {
+                records = new[]
+                {
+                    new
+                    {
+                        name = "www.example.com",
+                        type,
+                        ttl = 300,
+                        rData = new Dictionary<string, string> { [oldParameter] = oldContent },
+                    },
+                },
+            },
+        });
+        var handler = new FakeHttpMessageHandler(request => request.Method == HttpMethod.Get
+            ? Json(recordResponse)
+            : Json("""{"status":"ok","response":{}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "test-token";
+            options.Zone = "example.com";
+        });
+        var existing = Assert.Single(await provider.ListRecordsAsync());
+
+        await provider.UpdateRecordAsync(existing.Id, new DnsRecordInput(
+            "www.example.com", type, newContent, 120, null, null));
+
+        AssertQuery(handler.Requests[^1], oldParameter, oldContent);
+        AssertQuery(handler.Requests[^1], newParameter, newContent);
+    }
+
+    [Fact]
+    public async Task UpdateRecord_MxUsesExchangeAndPreferenceParameters()
+    {
+        const string recordResponse = """{"status":"ok","response":{"records":[{"name":"example.com","type":"MX","ttl":3600,"rData":{"exchange":"mail.example.com","preference":10}}]}}""";
+        var handler = new FakeHttpMessageHandler(request => request.Method == HttpMethod.Get
+            ? Json(recordResponse)
+            : Json("""{"status":"ok","response":{}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "test-token";
+            options.Zone = "example.com";
+        });
+        var existing = Assert.Single(await provider.ListRecordsAsync());
+
+        await provider.UpdateRecordAsync(existing.Id, new DnsRecordInput(
+            "example.com", "MX", "new-mail.example.com", 120, 20, null));
+
+        var update = handler.Requests[^1];
+        AssertQuery(update, "exchange", "mail.example.com");
+        AssertQuery(update, "preference", "10");
+        AssertQuery(update, "newExchange", "new-mail.example.com");
+        AssertQuery(update, "newPreference", "20");
+    }
+
+    [Fact]
+    public async Task DeleteRecord_UsesExactRecordValueAndZone()
+    {
+        const string recordResponse = """{"status":"ok","response":{"records":[{"name":"_acme-challenge.example.com","type":"TXT","ttl":60,"rData":{"text":"challenge-value"}}]}}""";
+        var handler = new FakeHttpMessageHandler(request => request.Method == HttpMethod.Get
+            ? Json(recordResponse)
+            : Json("""{"status":"ok","response":{}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "test-token";
+            options.Zone = "example.com";
+        });
+        var existing = Assert.Single(await provider.ListRecordsAsync());
+
+        await provider.DeleteRecordAsync(existing.Id);
+
+        var delete = handler.Requests[^1];
+        Assert.Equal("/api/zones/records/delete", delete.RequestUri!.AbsolutePath);
+        AssertQuery(delete, "zone", "example.com");
+        AssertQuery(delete, "domain", "_acme-challenge.example.com");
+        AssertQuery(delete, "type", "TXT");
+        AssertQuery(delete, "text", "challenge-value");
+    }
+
+    [Fact]
+    public async Task ListRecords_RequiresConfiguredZone()
+    {
+        var handler = new FakeHttpMessageHandler(_ => Json("""{"status":"ok","response":{"records":[]}}"""));
+        var provider = CreateProvider(handler, options => options.Token = "test-token");
+
+        var exception = await Assert.ThrowsAsync<TechnitiumDnsException>(() => provider.ListRecordsAsync());
+
+        Assert.Contains("zone must be configured", exception.Message);
+        Assert.Empty(handler.Requests);
+    }
 
     [Fact]
     public async Task SetTxtRecords_SingleValue_SendsAddWithOverwriteAndText()

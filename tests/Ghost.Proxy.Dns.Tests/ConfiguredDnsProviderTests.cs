@@ -190,14 +190,17 @@ public class ConfiguredDnsProviderTests : IDisposable
     }
 
     [Fact]
-    public void AddGhostProxyDns_RegistersConfiguredDnsProvider()
+    public void AddGhostProxyDns_RegistersConfiguredProviderForDnsOperations()
     {
         var services = new ServiceCollection();
 
         services.AddGhostProxyDns();
 
+        Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(ConfiguredDnsProvider));
         Assert.Contains(services, descriptor =>
-            descriptor.ServiceType == typeof(IDnsProvider) && descriptor.ImplementationType == typeof(ConfiguredDnsProvider));
+            descriptor.ServiceType == typeof(IDnsProvider) && descriptor.ImplementationFactory is not null);
+        Assert.Contains(services, descriptor =>
+            descriptor.ServiceType == typeof(IDnsRecordManager) && descriptor.ImplementationFactory is not null);
         Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(IHttpClientFactory));
     }
 

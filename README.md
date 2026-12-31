@@ -15,6 +15,7 @@ In short: **YARP does the proxying; Ghost.Proxy is the control plane you operate
   - `/` — host rules
   - `/certificates` — request / renew / retry / delete certificates, with status, expiry and errors
   - `/certificate-history` — database-backed request/issuance history for reviewing issues
+  - `/dns-records` — edit records in the configured Technitium or Cloudflare zone
   - `/settings` — database-backed runtime settings with hot-apply overrides
 - **Automated certificates** — ACME issuance/renewal via Certes (Let's Encrypt staging by
   default, production or custom directory supported), HTTP-01 and DNS-01 challenges.
@@ -23,7 +24,8 @@ In short: **YARP does the proxying; Ghost.Proxy is the control plane you operate
   (per-certificate and across all certificates) or via the API — review issues without external logs.
 - **DNS provider integration** — Technitium and Cloudflare providers behind a pluggable
   `IDnsProvider` abstraction, selected and configured in the management UI (**Settings → DNS**)
-  for DNS-01 challenge automation; provider credentials are encrypted at rest.
+  for DNS-01 challenge automation and the DNS record editor; provider credentials are encrypted
+  at rest.
 - **Async execution modes** — issue certificates in-process (`HostedService`) or offload to an
   Azure Function via Service Bus (`AzureFunction`).
 - **TLS termination** — optional Kestrel HTTPS listener with per-hostname SNI certificate
@@ -445,7 +447,7 @@ via the API (see below).
 
 ## Management UI & API
 
-UI pages: `/` (host rules), `/certificates`, `/certificate-history`, `/settings` — all editable at runtime.
+UI pages: `/` (host rules), `/certificates`, `/certificate-history`, `/dns-records`, `/settings` — all editable at runtime.
 
 A minimal JSON API mirrors the UI (useful for scripting):
 
@@ -478,6 +480,20 @@ challenge zone and TTL for DNS-01. The active provider is resolved at use time, 
 **hot-apply** with no restart. Secret fields are write-only (blank keeps the stored value) and
 are **encrypted at rest** with ASP.NET Core Data Protection — the database alone never reveals
 them (see [Secrets](#secrets-section-data-protection-key-ring)).
+
+## DNS record management
+
+The **`/dns-records`** page lists the records in the provider and zone currently configured under
+**Settings → DNS**. It supports add, edit and delete for A, AAAA, CNAME, TXT and MX records; other
+record types are displayed read-only. When editing, the record name and type stay fixed so a save
+cannot silently target a different record. Cloudflare operations use the individual record ID,
+paginate zone results, and preserve the existing proxy setting when updating. Technitium record
+management requires an explicit zone in DNS settings and targets each record by its existing
+name, type and value; ACME challenge TXT handling remains separate from this editor.
+
+The configured credentials must allow reading the zone's records and creating, editing and deleting
+DNS records. For Cloudflare, use a token scoped to the selected zone with DNS edit permission. Keep
+the management UI restricted to a trusted network; the UI currently has no authentication.
 
 Remaining secrets (Service Bus connection string, PFX password) and startup-only settings
 (execution mode, challenge type, TLS listener, storage paths) deliberately stay in

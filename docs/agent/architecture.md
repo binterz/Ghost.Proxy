@@ -21,12 +21,13 @@ How Ghost.Proxy is structured.
 
 ## Current state
 
-Solution builds green (`dotnet build`), all unit tests pass (`dotnet test`: Core, Dns,
-Certificates — 114 tests), and `dotnet format` is clean. The Host runs YARP with a dynamic,
+Solution build and format verification pass. The 35 focused DNS provider HTTP-contract tests pass;
+the full 138-test suite currently fails during Windows teardown when temporary SQLite files remain
+locked. The Host runs YARP with a dynamic,
 MySQL-backed host-rule config, exposes a minimal management API (`/_ghost/rules`,
 `/_ghost/certificates`), serves a Blazor Server management UI (host rules at `/`,
 certificates at `/certificates`, certificate history at `/certificate-history`, settings at
-`/settings`), and can terminate TLS for
+`/settings`, DNS records at `/dns-records`), and can terminate TLS for
 managed hostnames via Kestrel SNI using issued certificates. Runtime-tunable settings
 (renewal threshold, reconcile interval, ACME server/directory/contact) are stored in the
 database (`AppSettings` table) and hot-applied; DNS-provider settings (provider choice,
@@ -47,6 +48,11 @@ rows on `/certificates`) and via `/_ghost/certificate-history*`. The schema is m
 **EF Core migrations** — the Host runs `MigrateAsync` at startup (`InitialCreate` +
 `AddCertificateEventHistory`).
 
+The `/dns-records` UI uses a separate `IDnsRecordManager` contract from ACME's `IDnsProvider`:
+Cloudflare record mutations use per-record IDs, and Technitium mutations use a configured zone
+plus the selected record's name, type and value. The editor supports A, AAAA, CNAME, TXT and MX;
+unsupported record types are listed read-only.
+
 ## Layout
 
 ```
@@ -60,7 +66,7 @@ Ghost.Proxy/
 │   ├── Ghost.Proxy/                 # Host (ASP.NET Core): YARP data plane + Blazor Server
 │   │   │                            #   management UI + composition root / DI wiring
 │   │   ├── Components/              #   Blazor UI: App / Routes / Layout + Pages
-│   │   │                            #   (HostRules, Certificates, CertificateHistory, Settings)
+│   │   │                            #   (HostRules, Certificates, CertificateHistory, DnsRecords, Settings)
 │   │   ├── Middleware/              #   AcmeHttp01ChallengeMiddleware (serves /.well-known/acme-challenge/*)
 │   │   └── wwwroot/                 #   static assets (app.css)
 │   ├── Ghost.Proxy.Core/            # Domain model, mapper, dynamic YARP config, EF Core,
@@ -99,11 +105,11 @@ Ghost.Proxy/
 
 | Project | Responsibility | References / packages |
 |---------|----------------|-----------------------|
-| `Ghost.Proxy.Core` | `HostRule` model; `HostRuleMapper` (rules → YARP `RouteConfig`/`ClusterConfig`); `ProxyConfigManager` (dynamic config via YARP's `InMemoryConfigProvider`); `HostRuleService` (CRUD + reload); EF Core `GhostProxyDbContext` + `AddGhostProxyPersistence` (MySQL, required connection string) + `AddGhostProxyDataProtection` (key ring); `ManagedCertificate` domain; `AcmeServer` enum; `IDnsProvider` + `DnsProviderType`; `AppSettings` + `SettingsService`; `DnsSettings` + `DnsSettingsService` (encrypt/decrypt secrets via `IDataProtectionProvider`); `GhostProxyMetrics` (app-defined OpenTelemetry meter: cert-issuance counter by outcome + host-rule-count gauge); `CertificateEvent`/`CertificateEventType` (history-log entities) + EF Core migrations (`InitialCreate`, `AddCertificateEventHistory`) + design-time `GhostProxyDbContextFactory`. | `Yarp.ReverseProxy`, `Microsoft.EntityFrameworkCore(.Relational/.Design)`, `MySql.EntityFrameworkCore`, `Microsoft.AspNetCore.DataProtection` (+ Azure Blob/KeyVault providers), `Azure.Identity`, `Microsoft.Extensions.Logging.Abstractions`, `System.Diagnostics.DiagnosticSource` (implicit — `Counter<T>`/`ObservableGauge<T>`; no explicit package needed in .NET 10) |
-| `Ghost.Proxy.Dns` | `IDnsProvider` implementations: **Technitium** and **Cloudflare** REST clients (TXT set/delete), plus `ConfiguredDnsProvider` — resolves the active provider from `DnsSettings` at use time (snapshot cache) via config-free `AddGhostProxyDns`. | `Core`, `Microsoft.Extensions.Http` |
+| `Ghost.Proxy.Core` | `HostRule` model; `HostRuleMapper` (rules → YARP `RouteConfig`/`ClusterConfig`); `ProxyConfigManager` (dynamic config via YARP's `InMemoryConfigProvider`); `HostRuleService` (CRUD + reload); EF Core `GhostProxyDbContext` + `AddGhostProxyPersistence` (MySQL, required connection string) + `AddGhostProxyDataProtection` (key ring); `ManagedCertificate` domain; `AcmeServer` enum; `IDnsProvider` + `IDnsRecordManager` + `DnsRecord` + `DnsProviderType`; `AppSettings` + `SettingsService`; `DnsSettings` + `DnsSettingsService` (encrypt/decrypt secrets via `IDataProtectionProvider`); `GhostProxyMetrics` (app-defined OpenTelemetry meter: cert-issuance counter by outcome + host-rule-count gauge); `CertificateEvent`/`CertificateEventType` (history-log entities) + EF Core migrations (`InitialCreate`, `AddCertificateEventHistory`) + design-time `GhostProxyDbContextFactory`. | `Yarp.ReverseProxy`, `Microsoft.EntityFrameworkCore(.Relational/.Design)`, `MySql.EntityFrameworkCore`, `Microsoft.AspNetCore.DataProtection` (+ Azure Blob/KeyVault providers), `Azure.Identity`, `Microsoft.Extensions.Logging.Abstractions`, `System.Diagnostics.DiagnosticSource` (implicit — `Counter<T>`/`ObservableGauge<T>`; no explicit package needed in .NET 10) |
+| `Ghost.Proxy.Dns` | `IDnsProvider` implementations: **Technitium** and **Cloudflare** REST clients (ACME TXT set/delete plus zone record list/add/update/delete through `IDnsRecordManager`), plus `ConfiguredDnsProvider` — resolves the active provider from `DnsSettings` at use time (snapshot cache) via config-free `AddGhostProxyDns`. | `Core`, `Microsoft.Extensions.Http` |
 | `Ghost.Proxy.Certificates` | ACME issuance/renewal via **Certes**: account-key persistence, order/authorization polling, HTTP-01 + DNS-01 challenge handlers (one abstraction, config-selected), `CertificateService` (CRUD + due/renewal state machine, live settings reads), `CertificateWorker`, `CertificateHistoryService` (best-effort lifecycle-event log), `FileCertificateStore`, execution modes (`Disabled`/`HostedService`/`AzureFunction`), Service Bus work publisher, Kestrel SNI certificate selector. | `Core`, `Certes`, `Azure.Messaging.ServiceBus`, `Microsoft.Extensions.*` |
 | `Ghost.Proxy.Functions` | Azure Functions **isolated worker** app: Service Bus queue trigger processes `CertificateWorkItem`s through the same issuance stack as the Host (shares the MySQL DB + key ring). | `Core`, `Certificates`, `Dns`, `Microsoft.Azure.Functions.Worker(.Sdk/.Extensions.ServiceBus)` |
-| `Ghost.Proxy` (Host) | Composition root: hosts YARP, EF Core/MySQL (**migrations applied at startup**), DI wiring, minimal management API (`/_ghost/rules`, `/_ghost/certificates`, `/_ghost/certificate-history`), Blazor Server management UI (host rules / certificates / certificate history / settings pages incl. DNS-provider config), HTTP-01 challenge middleware, optional Kestrel HTTPS listener with SNI certificate selection, Serilog logging bootstrap, OpenTelemetry metrics bootstrap (`AddOpenTelemetry().WithMetrics(...)` + conditional OTLP exporter). | `Core`, `Certificates`, `Dns`, `Serilog.AspNetCore`, `Serilog.Sinks.Seq`, `OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.OpenTelemetryProtocol`, `OpenTelemetry.Instrumentation.AspNetCore`/`.Http`/`.Runtime`, `System.Text.Json` (pinned) |
+| `Ghost.Proxy` (Host) | Composition root: hosts YARP, EF Core/MySQL (**migrations applied at startup**), DI wiring, minimal management API (`/_ghost/rules`, `/_ghost/certificates`, `/_ghost/certificate-history`), Blazor Server management UI (host rules / certificates / certificate history / DNS records / settings incl. DNS-provider config), HTTP-01 challenge middleware, optional Kestrel HTTPS listener with SNI certificate selection, Serilog logging bootstrap, OpenTelemetry metrics bootstrap (`AddOpenTelemetry().WithMetrics(...)` + conditional OTLP exporter). | `Core`, `Certificates`, `Dns`, `Serilog.AspNetCore`, `Serilog.Sinks.Seq`, `OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.OpenTelemetryProtocol`, `OpenTelemetry.Instrumentation.AspNetCore`/`.Http`/`.Runtime`, `System.Text.Json` (pinned) |
 
 Dependency direction: `Host → {Core, Certificates, Dns}`, `Functions → {Core, Certificates,
 Dns}`, `Certificates → Core`, `Dns → Core`. `Core` references no other Ghost project — it

@@ -6,9 +6,10 @@ using Microsoft.Extensions.Logging;
 
 namespace Ghost.Proxy.Dns.Cloudflare;
 
-public sealed class CloudflareDnsProvider : IDnsProvider
+public sealed class CloudflareDnsProvider : IDnsProvider, IDnsRecordManager
 {
     private const int AutomaticTtl = 1;
+    private const int RecordsPerPage = 100;
 
     private readonly HttpClient _httpClient;
     private readonly CloudflareOptions _options;
@@ -33,7 +34,7 @@ public sealed class CloudflareDnsProvider : IDnsProvider
         var zoneId = await ResolveZoneIdAsync(cancellationToken);
         var ttlSeconds = _options.TtlSeconds;
 
-        var existing = await GetRecordsAsync(zoneId, recordName, cancellationToken);
+        var existing = await GetTxtRecordsAsync(zoneId, recordName, cancellationToken);
 
         var body = new Dictionary<string, object>
         {
@@ -59,7 +60,7 @@ public sealed class CloudflareDnsProvider : IDnsProvider
 
         var zoneId = await ResolveZoneIdAsync(cancellationToken);
 
-        var records = await GetRecordsAsync(zoneId, recordName, cancellationToken);
+        var records = await GetTxtRecordsAsync(zoneId, recordName, cancellationToken);
         var wanted = values.Select(NormalizeContent).ToHashSet(StringComparer.Ordinal);
         var ids = records
             .Where(record => wanted.Contains(NormalizeContent(record.Content)))
@@ -73,6 +74,93 @@ public sealed class CloudflareDnsProvider : IDnsProvider
         {
             ["deletes"] = ids.Select(id => (object)new Dictionary<string, object> { ["id"] = id }).ToList(),
         }, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DnsRecord>> ListRecordsAsync(CancellationToken cancellationToken = default)
+    {
+        RequireToken();
+        var zoneId = await ResolveZoneIdAsync(cancellationToken);
+        var records = new List<DnsRecord>();
+
+        for (var page = 1; ; page++)
+        {
+            var root = await GetAsync(
+                $"zones/{Uri.EscapeDataString(zoneId)}/dns_records?per_page={RecordsPerPage}&page={page}",
+                cancellationToken);
+            var result = root.TryGetProperty("result", out var resultElement) && resultElement.ValueKind == JsonValueKind.Array
+                ? resultElement.EnumerateArray().ToArray()
+                : [];
+
+            records.AddRange(result.Select(item => ParseDnsRecord(item, zoneId)));
+
+            var totalPages = root.TryGetProperty("result_info", out var resultInfo) &&
+                resultInfo.TryGetProperty("total_pages", out var pages) && pages.TryGetInt32(out var parsedPages)
+                    ? parsedPages
+                    : result.Length < RecordsPerPage ? page : page + 1;
+            if (page >= totalPages)
+                break;
+        }
+
+        return records;
+    }
+
+    public async Task CreateRecordAsync(DnsRecordInput record, CancellationToken cancellationToken = default)
+    {
+        ValidateRecord(record);
+        RequireToken();
+        var zoneId = await ResolveZoneIdAsync(cancellationToken);
+        await SendJsonAsync(
+            HttpMethod.Post,
+            $"zones/{Uri.EscapeDataString(zoneId)}/dns_records",
+            BuildRecordBody(record),
+            cancellationToken);
+    }
+
+    public async Task UpdateRecordAsync(string id, DnsRecordInput record, CancellationToken cancellationToken = default)
+    {
+        ValidateRecord(record);
+        RequireToken();
+        var zoneId = await ResolveZoneIdAsync(cancellationToken);
+        var recordId = ParseScopedRecordId(id, zoneId);
+        var existing = await GetAsync(
+            $"zones/{Uri.EscapeDataString(zoneId)}/dns_records/{Uri.EscapeDataString(recordId)}",
+            cancellationToken);
+        var existingRecord = ParseDnsRecord(
+            existing.TryGetProperty("result", out var result) ? result : default,
+            zoneId);
+
+        if (!existingRecord.IsEditable || !string.Equals(existingRecord.Type, record.Type, StringComparison.OrdinalIgnoreCase))
+            throw new CloudflareDnsException("The selected DNS record is no longer editable or its type has changed. Reload the DNS records and try again.");
+
+        var body = BuildRecordBody(record);
+        if (existingRecord.Proxied is not null)
+            body["proxied"] = record.Proxied ?? existingRecord.Proxied.Value;
+
+        await SendJsonAsync(
+            HttpMethod.Patch,
+            $"zones/{Uri.EscapeDataString(zoneId)}/dns_records/{Uri.EscapeDataString(recordId)}",
+            body,
+            cancellationToken);
+    }
+
+    public async Task DeleteRecordAsync(string id, CancellationToken cancellationToken = default)
+    {
+        RequireToken();
+        var zoneId = await ResolveZoneIdAsync(cancellationToken);
+        var recordId = ParseScopedRecordId(id, zoneId);
+        var current = await GetAsync(
+            $"zones/{Uri.EscapeDataString(zoneId)}/dns_records/{Uri.EscapeDataString(recordId)}",
+            cancellationToken);
+        var record = ParseDnsRecord(current.TryGetProperty("result", out var result) ? result : default, zoneId);
+        if (!record.IsEditable)
+            throw new CloudflareDnsException("The selected DNS record is read-only and cannot be deleted from this editor.");
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Delete,
+            $"zones/{Uri.EscapeDataString(zoneId)}/dns_records/{Uri.EscapeDataString(recordId)}");
+        request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {RequireToken()}");
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        _ = await EnsureSuccessAsync(response, request.RequestUri!.ToString(), cancellationToken);
     }
 
     private async Task<string> ResolveZoneIdAsync(CancellationToken cancellationToken)
@@ -108,7 +196,7 @@ public sealed class CloudflareDnsProvider : IDnsProvider
         return zoneId;
     }
 
-    private async Task<List<CloudflareDnsRecord>> GetRecordsAsync(string zoneId, string recordName, CancellationToken cancellationToken)
+    private async Task<List<CloudflareDnsRecord>> GetTxtRecordsAsync(string zoneId, string recordName, CancellationToken cancellationToken)
     {
         var query = $"zones/{Uri.EscapeDataString(zoneId)}/dns_records" +
             $"?name={Uri.EscapeDataString(recordName)}&type=TXT";
@@ -143,7 +231,12 @@ public sealed class CloudflareDnsProvider : IDnsProvider
 
     private async Task PostAsync(string path, object body, CancellationToken cancellationToken)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, path)
+        await SendJsonAsync(HttpMethod.Post, path, body, cancellationToken);
+    }
+
+    private async Task SendJsonAsync(HttpMethod method, string path, object body, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(method, path)
         {
             Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"),
         };
@@ -151,6 +244,81 @@ public sealed class CloudflareDnsProvider : IDnsProvider
 
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         _ = await EnsureSuccessAsync(response, path, cancellationToken);
+    }
+
+    private static DnsRecord ParseDnsRecord(JsonElement item, string zoneId)
+    {
+        var recordId = item.TryGetProperty("id", out var idElement) ? idElement.GetString() : null;
+        if (string.IsNullOrWhiteSpace(recordId))
+            throw new CloudflareDnsException("Cloudflare returned a DNS record without an id.");
+
+        var name = item.TryGetProperty("name", out var nameElement) ? nameElement.GetString() ?? string.Empty : string.Empty;
+        var type = item.TryGetProperty("type", out var typeElement) ? typeElement.GetString() ?? string.Empty : string.Empty;
+        var content = item.TryGetProperty("content", out var contentElement) ? contentElement.GetString() ?? string.Empty : string.Empty;
+        var ttl = item.TryGetProperty("ttl", out var ttlElement) && ttlElement.TryGetInt32(out var parsedTtl) ? parsedTtl : 0;
+        int? priority = item.TryGetProperty("priority", out var priorityElement) && priorityElement.TryGetInt32(out var parsedPriority)
+            ? parsedPriority
+            : null;
+        bool? proxied = item.TryGetProperty("proxied", out var proxiedElement) && proxiedElement.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? proxiedElement.GetBoolean()
+            : null;
+
+        return new DnsRecord(
+            $"cf:{zoneId}:{recordId}",
+            name,
+            type,
+            content,
+            ttl,
+            priority,
+            proxied,
+            IsSupportedType(type));
+    }
+
+    private static Dictionary<string, object> BuildRecordBody(DnsRecordInput record)
+    {
+        var body = new Dictionary<string, object>
+        {
+            ["name"] = record.Name.Trim(),
+            ["type"] = record.Type.Trim().ToUpperInvariant(),
+            ["content"] = record.Content,
+            ["ttl"] = record.Ttl > 0 ? record.Ttl : AutomaticTtl,
+        };
+
+        var type = record.Type.Trim().ToUpperInvariant();
+        if (type is "A" or "AAAA" or "CNAME")
+            body["proxied"] = record.Proxied ?? false;
+        if (type == "MX")
+            body["priority"] = record.Priority ?? throw new ArgumentException("MX records require a priority.", nameof(record));
+
+        return body;
+    }
+
+    private static bool IsSupportedType(string type) =>
+        type.Equals("A", StringComparison.OrdinalIgnoreCase) ||
+        type.Equals("AAAA", StringComparison.OrdinalIgnoreCase) ||
+        type.Equals("CNAME", StringComparison.OrdinalIgnoreCase) ||
+        type.Equals("TXT", StringComparison.OrdinalIgnoreCase) ||
+        type.Equals("MX", StringComparison.OrdinalIgnoreCase);
+
+    private static void ValidateRecord(DnsRecordInput record)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(record.Name);
+        ArgumentNullException.ThrowIfNull(record.Content);
+        if (!IsSupportedType(record.Type))
+            throw new ArgumentException($"DNS record type '{record.Type}' is not supported by the editor.", nameof(record));
+        if (record.Ttl < 0)
+            throw new ArgumentOutOfRangeException(nameof(record), "TTL cannot be negative.");
+        if (record.Type.Equals("MX", StringComparison.OrdinalIgnoreCase) &&
+            (record.Priority is null || record.Priority < 0 || record.Priority > 65535))
+            throw new ArgumentException("MX priority must be between 0 and 65535.", nameof(record));
+    }
+
+    private static string ParseScopedRecordId(string id, string zoneId)
+    {
+        var parts = id.Split(':', 3);
+        if (parts.Length != 3 || parts[0] != "cf" || !string.Equals(parts[1], zoneId, StringComparison.Ordinal))
+            throw new CloudflareDnsException("The DNS zone configuration changed after these records were loaded. Reload the DNS records before editing.");
+        return parts[2];
     }
 
     private static async Task<JsonElement> EnsureSuccessAsync(HttpResponseMessage response, string path, CancellationToken cancellationToken)

@@ -1,0 +1,316 @@
+@page "/dns-records"
+@rendermode InteractiveServer
+@inject IDnsRecordManager RecordManager
+@inject DnsSettingsService DnsSettings
+@inject IJSRuntime Js
+@inject ILogger<DnsRecords> Logger
+
+<PageTitle>DNS records &middot; Ghost.Proxy</PageTitle>
+
+<h1>DNS records</h1>
+
+<p class="muted">
+    Manage records in the zone configured under Settings. Supported types are A, AAAA, CNAME, TXT
+    and MX. Other record types are shown read-only.
+</p>
+
+@if (errorMessage is not null)
+{
+    <p class="error" role="alert">@errorMessage</p>
+}
+
+@if (successMessage is not null)
+{
+    <p class="success" role="status">@successMessage</p>
+}
+
+@if (!isLoaded)
+{
+    <p class="muted">Loading DNS records&hellip;</p>
+}
+else if (_settings is null)
+{
+    <p class="notice">Configure a DNS provider and zone in <a href="/settings">Settings</a> to manage DNS records.</p>
+}
+else
+{
+    <p class="notice">
+        Active provider: @_settings.Provider &middot; zone: @(string.IsNullOrWhiteSpace(_settings.Zone)
+            ? _settings.CloudflareZoneId ?? "not configured"
+            : _settings.Zone)
+    </p>
+
+    @if (records is { Count: 0 })
+    {
+        <p class="muted">No DNS records were returned for this zone.</p>
+    }
+    else if (records is not null)
+    {
+        <table class="rules-table dns-record-table">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Type</th>
+                    <th>Content</th>
+                    <th>TTL</th>
+                    <th>Options</th>
+                    <th class="actions-col">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var record in records)
+                {
+                    <tr>
+                        <td>@record.Name</td>
+                        <td>@record.Type</td>
+                        <td class="dns-content">@record.Content</td>
+                        <td>@(record.Ttl == 1 && _settings.Provider == DnsProviderType.Cloudflare ? "Auto" : record.Ttl.ToString())</td>
+                        <td>
+                            @if (record.Type == "MX" && record.Priority is not null)
+                            {
+                                <span>Priority @record.Priority</span>
+                            }
+                            @if (record.Proxied is not null)
+                            {
+                                <span>@(record.Proxied.Value ? "Proxied" : "DNS only")</span>
+                            }
+                            @if (!record.IsEditable)
+                            {
+                                <span class="badge off">read-only</span>
+                            }
+                        </td>
+                        <td class="actions-col">
+                            @if (record.IsEditable)
+                            {
+                                <button type="button" class="small" disabled="@isBusy" @onclick="() => StartEdit(record)">Edit</button>
+                                <button type="button" class="small danger" disabled="@isBusy" @onclick="() => DeleteAsync(record)">Delete</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h2>@(editingRecord is null ? "Add a DNS record" : "Edit DNS record")</h2>
+    <div class="add-form dns-record-form">
+        <div class="field">
+            <label for="dns-record-name">Name</label>
+            <input id="dns-record-name" @bind:event="oninput" @bind="recordName" disabled="@(editingRecord is not null || isBusy)" placeholder="www.example.com" />
+        </div>
+        <div class="field">
+            <label for="dns-record-type">Type</label>
+            <select id="dns-record-type" @bind="recordType" disabled="@(editingRecord is not null || isBusy)">
+                <option value="A">A</option>
+                <option value="AAAA">AAAA</option>
+                <option value="CNAME">CNAME</option>
+                <option value="TXT">TXT</option>
+                <option value="MX">MX</option>
+            </select>
+        </div>
+        <div class="field">
+            <label for="dns-record-content">Content</label>
+            <input id="dns-record-content" @bind:event="oninput" @bind="recordContent" disabled="@isBusy" placeholder="Record value" />
+        </div>
+        <div class="field">
+            <label for="dns-record-ttl">TTL (seconds)</label>
+            <input id="dns-record-ttl" inputmode="numeric" @bind:event="oninput" @bind="recordTtl" disabled="@isBusy" placeholder="0 = provider default" />
+        </div>
+        @if (recordType == "MX")
+        {
+            <div class="field">
+                <label for="dns-record-priority">Priority</label>
+                <input id="dns-record-priority" inputmode="numeric" @bind:event="oninput" @bind="recordPriority" disabled="@isBusy" placeholder="10" />
+            </div>
+        }
+        @if (IsCloudflareProxyType)
+        {
+            <label class="dns-proxy-option">
+                <input type="checkbox" @bind="recordProxied" disabled="@isBusy" />
+                Proxy through Cloudflare
+            </label>
+        }
+        <div class="dns-record-actions">
+            <button type="button" disabled="@isBusy" @onclick="SaveAsync">@(editingRecord is null ? "Add record" : "Save changes")</button>
+            @if (editingRecord is not null)
+            {
+                <button type="button" class="small" disabled="@isBusy" @onclick="CancelEdit">Cancel</button>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private IReadOnlyList<DnsRecord>? records;
+    private DnsSettings? _settings;
+    private DnsRecord? editingRecord;
+    private string? errorMessage;
+    private string? successMessage;
+    private bool isBusy;
+    private bool isLoaded;
+    private string recordName = string.Empty;
+    private string recordType = "A";
+    private string recordContent = string.Empty;
+    private string recordTtl = "0";
+    private string recordPriority = "10";
+    private bool recordProxied;
+
+    private bool IsCloudflareProxyType =>
+        _settings?.Provider == DnsProviderType.Cloudflare && recordType is "A" or "AAAA" or "CNAME";
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        errorMessage = null;
+        try
+        {
+            _settings = await DnsSettings.GetAsync();
+            records = _settings is null ? [] : await RecordManager.ListRecordsAsync();
+            isLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to load DNS records.");
+            errorMessage = $"Failed to load DNS records: {ex.Message}";
+            records = null;
+            isLoaded = true;
+        }
+    }
+
+    private void StartEdit(DnsRecord record)
+    {
+        editingRecord = record;
+        recordName = record.Name;
+        recordType = record.Type;
+        recordContent = record.Content;
+        recordTtl = record.Ttl.ToString();
+        recordPriority = (record.Priority ?? 10).ToString();
+        recordProxied = record.Proxied ?? false;
+        errorMessage = null;
+        successMessage = null;
+    }
+
+    private void CancelEdit()
+    {
+        editingRecord = null;
+        ResetForm();
+    }
+
+    private async Task SaveAsync()
+    {
+        errorMessage = null;
+        successMessage = null;
+
+        if (string.IsNullOrWhiteSpace(recordName))
+        {
+            errorMessage = "A DNS record name is required.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(recordContent) && recordType != "TXT")
+        {
+            errorMessage = "DNS record content is required.";
+            return;
+        }
+        if (!int.TryParse(recordTtl, out var ttl) || ttl < 0)
+        {
+            errorMessage = "TTL must be a whole number of zero or greater.";
+            return;
+        }
+
+        int? priority = null;
+        if (recordType == "MX")
+        {
+            if (!int.TryParse(recordPriority, out var parsedPriority) || parsedPriority is < 0 or > 65535)
+            {
+                errorMessage = "MX priority must be a whole number between 0 and 65535.";
+                return;
+            }
+            priority = parsedPriority;
+        }
+
+        isBusy = true;
+        try
+        {
+            await EnsureSettingsUnchangedAsync();
+            var input = new DnsRecordInput(
+                recordName.Trim(),
+                recordType,
+                recordContent,
+                ttl,
+                priority,
+                IsCloudflareProxyType ? recordProxied : null);
+
+            if (editingRecord is null)
+            {
+                await RecordManager.CreateRecordAsync(input);
+                successMessage = "DNS record added.";
+            }
+            else
+            {
+                await RecordManager.UpdateRecordAsync(editingRecord.Id, input);
+                successMessage = "DNS record updated.";
+            }
+
+            editingRecord = null;
+            ResetForm();
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to save DNS record.");
+            errorMessage = $"Failed to save DNS record: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task DeleteAsync(DnsRecord record)
+    {
+        var confirmed = await Js.InvokeAsync<bool>("confirm", $"Delete {record.Type} record '{record.Name}'? This cannot be undone.");
+        if (!confirmed)
+            return;
+
+        isBusy = true;
+        errorMessage = null;
+        successMessage = null;
+        try
+        {
+            await EnsureSettingsUnchangedAsync();
+            await RecordManager.DeleteRecordAsync(record.Id);
+            successMessage = "DNS record deleted.";
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Failed to delete DNS record '{RecordName}'.", record.Name);
+            errorMessage = $"Failed to delete DNS record: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task EnsureSettingsUnchangedAsync()
+    {
+        var current = await DnsSettings.GetAsync();
+        if (_settings is null || current is null || current.UpdatedAt != _settings.UpdatedAt)
+        {
+            await LoadAsync();
+            throw new InvalidOperationException("DNS settings changed since these records were loaded. The records have been refreshed; review them and retry.");
+        }
+    }
+
+    private void ResetForm()
+    {
+        recordName = string.Empty;
+        recordType = "A";
+        recordContent = string.Empty;
+        recordTtl = "0";
+        recordPriority = "10";
+        recordProxied = false;
+    }
+}

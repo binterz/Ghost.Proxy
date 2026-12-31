@@ -104,6 +104,10 @@ you finish or discover work.
       validation; retry DNS/TXT-related invalid authorizations with fresh orders and exponential
       backoff while retaining all challenge values, then clean them up after completion/failure.
       Expanded certificate history emphasizes the full failure diagnostic.
+- [x] **DNS record editor:** `/dns-records` lists and manages common records for the configured
+      Technitium or Cloudflare zone. Add/edit/delete A, AAAA, CNAME, TXT and MX records; unsupported
+      types are read-only, Cloudflare mutations use individual IDs, and Technitium requires an
+      explicit configured zone. Provider HTTP-contract tests cover pagination, CRUD and errors.
 
 ## Next
 

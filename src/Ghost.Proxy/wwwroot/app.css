@@ -296,6 +296,34 @@ h2 {
     overflow-wrap: anywhere;
 }
 
+.dns-record-table {
+    table-layout: fixed;
+}
+
+.dns-content {
+    overflow-wrap: anywhere;
+}
+
+.dns-record-form {
+    align-items: end;
+}
+
+.dns-proxy-option {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: var(--muted);
+}
+
+.dns-proxy-option input {
+    width: auto;
+}
+
+.dns-record-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
 /* Buttons */
 button {
     background: var(--accent);

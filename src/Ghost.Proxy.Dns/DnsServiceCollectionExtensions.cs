@@ -15,7 +15,9 @@ public static class DnsServiceCollectionExtensions
     public static IServiceCollection AddGhostProxyDns(this IServiceCollection services)
     {
         services.AddHttpClient();
-        services.AddSingleton<IDnsProvider, ConfiguredDnsProvider>();
+        services.AddSingleton<ConfiguredDnsProvider>();
+        services.AddSingleton<IDnsProvider>(serviceProvider => serviceProvider.GetRequiredService<ConfiguredDnsProvider>());
+        services.AddSingleton<IDnsRecordManager>(serviceProvider => serviceProvider.GetRequiredService<ConfiguredDnsProvider>());
         return services;
     }
 }

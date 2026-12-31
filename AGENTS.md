@@ -13,16 +13,18 @@ add or update this file instead.
 > under `src/` and `tests/`): dynamic DB-backed host rules → YARP (**MySQL** persistence,
 > one shareable database across the compose stack; schema managed with **EF Core migrations**
 > applied at startup), the Blazor Server management UI with
-> **full CRUD** (host rules, certificates, **certificate request/issuance history** at
-> `/certificate-history` + per-certificate rows, and two database-backed settings stores with
+> **full CRUD** (host rules, certificates, DNS records at `/dns-records`, **certificate
+> request/issuance history** at `/certificate-history` + per-certificate rows, and two
+> database-backed settings stores with
 > hot-apply overrides — certificate settings and **DNS-provider settings with credentials
 > encrypted at rest** via an ASP.NET Core Data Protection key ring, `Secrets:KeyRing:*`),
 > ACME certificate issuance/renewal (HTTP-01 + DNS-01, HostedService and Azure Function
 > execution modes, Kestrel SNI TLS termination), **Serilog structured logging**
 > (console + optional Seq sink via `services/seq/`), and **OpenTelemetry metrics** exported
 > over OTLP to an optional Collector → Prometheus → Grafana stack (`services/observability/`,
-> not yet Docker-smoke-tested). `dotnet build` / `dotnet test` (114
-> tests) / `dotnet format` are green. The Technitium provider and ACME flow were verified
+> not yet Docker-smoke-tested). `dotnet build` and `dotnet format` pass; focused DNS provider
+> HTTP-contract tests pass (35 tests). The full suite defines 138 tests but currently fails during
+> Windows test teardown when temporary SQLite files remain locked. The Technitium provider and ACME flow were verified
 > against a live Technitium server and Let's Encrypt staging **before** the move to
 > database-backed DNS settings; the Cloudflare provider is implemented and unit-tested.
 > Full DNS-01 issuance additionally requires public DNS for the challenge zone, and the

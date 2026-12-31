@@ -110,6 +110,10 @@ yet; schema is managed with EF Core migrations applied at startup.
   (filterable by hostname / event type) or expand **History** on any `/certificates` row; also
   exposed as `GET /_ghost/certificate-history` and `GET /_ghost/certificates/{id}/history`. Review
   certificate issues without external logs (Seq/console).
+- **DNS record editor:** the new `/dns-records` page manages A, AAAA, CNAME, TXT and MX records
+  in the configured Technitium or Cloudflare zone. Unsupported types stay read-only; Cloudflare
+  records are addressed individually and retain their proxy status during edits, while Technitium
+  record management requires an explicit configured zone.
 
 ### Fixed
 

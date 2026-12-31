@@ -12,7 +12,7 @@ namespace Ghost.Proxy.Dns;
 /// without a restart. The resolved instance is cached until the settings change, preserving
 /// provider-internal caches (Technitium token, Cloudflare zone lookups).
 /// </summary>
-public sealed class ConfiguredDnsProvider : IDnsProvider
+public sealed class ConfiguredDnsProvider : IDnsProvider, IDnsRecordManager
 {
     private static readonly Uri CloudflareApiBaseAddress = new("https://api.cloudflare.com/client/v4/");
 
@@ -46,6 +46,25 @@ public sealed class ConfiguredDnsProvider : IDnsProvider
     {
         var provider = await ResolveAsync(cancellationToken);
         await provider.DeleteTxtRecordsAsync(recordName, values, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DnsRecord>> ListRecordsAsync(CancellationToken cancellationToken = default) =>
+        await (await ResolveRecordManagerAsync(cancellationToken)).ListRecordsAsync(cancellationToken);
+
+    public async Task CreateRecordAsync(DnsRecordInput record, CancellationToken cancellationToken = default) =>
+        await (await ResolveRecordManagerAsync(cancellationToken)).CreateRecordAsync(record, cancellationToken);
+
+    public async Task UpdateRecordAsync(string id, DnsRecordInput record, CancellationToken cancellationToken = default) =>
+        await (await ResolveRecordManagerAsync(cancellationToken)).UpdateRecordAsync(id, record, cancellationToken);
+
+    public async Task DeleteRecordAsync(string id, CancellationToken cancellationToken = default) =>
+        await (await ResolveRecordManagerAsync(cancellationToken)).DeleteRecordAsync(id, cancellationToken);
+
+    private async Task<IDnsRecordManager> ResolveRecordManagerAsync(CancellationToken cancellationToken)
+    {
+        var provider = await ResolveAsync(cancellationToken);
+        return provider as IDnsRecordManager
+            ?? throw new InvalidOperationException("The configured DNS provider does not support record management.");
     }
 
     private async Task<IDnsProvider> ResolveAsync(CancellationToken cancellationToken)

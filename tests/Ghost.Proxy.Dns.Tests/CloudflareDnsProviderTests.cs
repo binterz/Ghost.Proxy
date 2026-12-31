@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Ghost.Proxy.Core.Dns;
 using Ghost.Proxy.Dns.Cloudflare;
 using Microsoft.Extensions.Logging.Abstractions;
 using static Ghost.Proxy.Dns.Tests.TestHttp;
@@ -9,6 +10,122 @@ namespace Ghost.Proxy.Dns.Tests;
 public class CloudflareDnsProviderTests
 {
     private const string RecordName = "_acme-challenge.example.com";
+
+    [Fact]
+    public async Task ListRecords_FetchesEveryPageAndMarksSupportedTypes()
+    {
+        var handler = new FakeHttpMessageHandler(request =>
+            TestHttp.Json(request.RequestUri!.Query.EndsWith("page=1", StringComparison.Ordinal)
+                ? """{"success":true,"result":[{"id":"a1","name":"www.example.com","type":"A","content":"192.0.2.1","ttl":300,"proxied":true}],"result_info":{"total_pages":2}}"""
+                : """{"success":true,"result":[{"id":"mx1","name":"example.com","type":"MX","content":"mail.example.com","ttl":3600,"priority":10},{"id":"soa1","name":"example.com","type":"SOA","content":"ns.example.com","ttl":3600}],"result_info":{"total_pages":2}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "cf-token";
+            options.ZoneId = "zone123";
+        });
+
+        var records = await provider.ListRecordsAsync();
+
+        Assert.Equal(2, handler.Requests.Count);
+        AssertQuery(handler.Requests[0], "per_page", "100");
+        AssertQuery(handler.Requests[0], "page", "1");
+        AssertQuery(handler.Requests[1], "page", "2");
+        Assert.Collection(records,
+            record =>
+            {
+                Assert.Equal("cf:zone123:a1", record.Id);
+                Assert.Equal("192.0.2.1", record.Content);
+                Assert.True(record.Proxied);
+                Assert.True(record.IsEditable);
+            },
+            record =>
+            {
+                Assert.Equal(10, record.Priority);
+                Assert.True(record.IsEditable);
+            },
+            record => Assert.False(record.IsEditable));
+    }
+
+    [Fact]
+    public async Task UpdateRecord_TargetsSingleRecordAndPreservesCloudflareProxyState()
+    {
+        var handler = new FakeHttpMessageHandler(request =>
+            request.Method == HttpMethod.Get
+                ? Json("""{"success":true,"result":{"id":"rec1","name":"www.example.com","type":"A","content":"192.0.2.1","ttl":300,"proxied":true}}""")
+                : Json("""{"success":true,"result":{"id":"rec1"}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "cf-token";
+            options.ZoneId = "zone123";
+        });
+
+        await provider.UpdateRecordAsync("cf:zone123:rec1", new DnsRecordInput(
+            "www.example.com", "A", "192.0.2.2", 120, null, null));
+
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
+        Assert.Equal(HttpMethod.Patch, handler.Requests[1].Method);
+        Assert.EndsWith("/zones/zone123/dns_records/rec1", handler.Requests[1].RequestUri!.AbsolutePath);
+        using var body = JsonDocument.Parse(handler.RequestBodies[1]);
+        Assert.Equal("192.0.2.2", body.RootElement.GetProperty("content").GetString());
+        Assert.True(body.RootElement.GetProperty("proxied").GetBoolean());
+        Assert.Equal(120, body.RootElement.GetProperty("ttl").GetInt32());
+    }
+
+    [Fact]
+    public async Task CreateRecord_MxIncludesPriority()
+    {
+        var handler = new FakeHttpMessageHandler(_ => Json("""{"success":true,"result":{"id":"mx1"}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "cf-token";
+            options.ZoneId = "zone123";
+        });
+
+        await provider.CreateRecordAsync(new DnsRecordInput("example.com", "MX", "mail.example.com", 3600, 20, null));
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, request.Method);
+        using var body = JsonDocument.Parse(handler.RequestBodies[0]);
+        Assert.Equal("MX", body.RootElement.GetProperty("type").GetString());
+        Assert.Equal(20, body.RootElement.GetProperty("priority").GetInt32());
+    }
+
+    [Fact]
+    public async Task DeleteRecord_UsesOnlyTheSelectedCloudflareRecordId()
+    {
+        var handler = new FakeHttpMessageHandler(request =>
+            request.Method == HttpMethod.Get
+                ? Json("""{"success":true,"result":{"id":"rec2","name":"www.example.com","type":"A","content":"192.0.2.2","ttl":300,"proxied":false}}""")
+                : Json("""{"success":true,"result":{"id":"rec2"}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "cf-token";
+            options.ZoneId = "zone123";
+        });
+
+        await provider.DeleteRecordAsync("cf:zone123:rec2");
+
+        Assert.Equal(HttpMethod.Get, handler.Requests[0].Method);
+        Assert.Equal(HttpMethod.Delete, handler.Requests[1].Method);
+        Assert.EndsWith("/zones/zone123/dns_records/rec2", handler.Requests[1].RequestUri!.AbsolutePath);
+    }
+
+    [Fact]
+    public async Task UpdateRecord_WhenZoneScopeChanged_RejectsStaleRecordId()
+    {
+        var handler = new FakeHttpMessageHandler(_ => Json("""{"success":true,"result":{}}"""));
+        var provider = CreateProvider(handler, options =>
+        {
+            options.Token = "cf-token";
+            options.ZoneId = "zone123";
+        });
+
+        await Assert.ThrowsAsync<CloudflareDnsException>(() => provider.UpdateRecordAsync(
+            "cf:other-zone:rec1",
+            new DnsRecordInput("www.example.com", "A", "192.0.2.2", 120, null, false)));
+
+        Assert.Empty(handler.Requests);
+    }
 
     [Fact]
     public async Task SetTxtRecords_WhenRecordsExist_ReplacesThemViaBatch()
