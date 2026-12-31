@@ -1,5 +1,8 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Net;
+using System.Text;
+using AuthorizationStatus = Certes.Acme.Resource.AuthorizationStatus;
 using Ghost.Proxy.Certificates;
 using Ghost.Proxy.Certificates.Issuance;
 using Ghost.Proxy.Certificates.ServiceBus;
@@ -47,11 +50,148 @@ public class Dns01ChallengeHandlerTests
     }
 
     [Fact]
+    public async Task Prepare_RetainsEarlierChallengeValuesForTheSameHostname()
+    {
+        var dns = new FakeDnsProvider();
+        var handler = new Dns01ChallengeHandler(dns, NullLogger<Dns01ChallengeHandler>.Instance);
+        const string secondKeyAuthorization = "second.challenge.key.authorization";
+
+        await handler.PrepareAsync(new AcmeChallengeInfo("example.com", "token-1", KeyAuthorization));
+        await handler.PrepareAsync(new AcmeChallengeInfo("example.com", "token-2", secondKeyAuthorization));
+
+        Assert.Equal(2, dns.SetCalls[1].Values.Count);
+        Assert.Contains(ExpectedTxtValue, dns.SetCalls[1].Values);
+        Assert.Empty(dns.DeleteCalls);
+
+        await handler.CleanupAsync(new AcmeChallengeInfo("example.com", "token-1", KeyAuthorization));
+        await handler.CleanupAsync(new AcmeChallengeInfo("example.com", "token-2", secondKeyAuthorization));
+
+        Assert.Equal(2, dns.DeleteCalls.Count);
+    }
+
+    [Fact]
     public void ChallengeType_IsDns01()
     {
         Assert.Equal(
             CertificateChallengeType.Dns01,
             new Dns01ChallengeHandler(new FakeDnsProvider(), NullLogger<Dns01ChallengeHandler>.Instance).ChallengeType);
+    }
+}
+
+public class Dns01AuthorizationRetryTests
+{
+    [Theory]
+    [InlineData(CertificateChallengeType.Dns01, AuthorizationStatus.Invalid, "DNS problem: NXDOMAIN", true)]
+    [InlineData(CertificateChallengeType.Dns01, AuthorizationStatus.Invalid, "Incorrect TXT record", true)]
+    [InlineData(CertificateChallengeType.Dns01, AuthorizationStatus.Invalid, "rate limit exceeded", false)]
+    [InlineData(CertificateChallengeType.Dns01, AuthorizationStatus.Revoked, "DNS problem: NXDOMAIN", false)]
+    [InlineData(CertificateChallengeType.Http01, AuthorizationStatus.Invalid, "DNS problem: NXDOMAIN", false)]
+    public void IsRetryableDns01AuthorizationError_OnlyRetriesDnsRelatedInvalidDnsAuthorizations(
+        CertificateChallengeType challengeType,
+        AuthorizationStatus status,
+        string detail,
+        bool expected)
+    {
+        Assert.Equal(expected, CertesCertificateIssuer.IsRetryableDns01AuthorizationError(challengeType, status, detail));
+    }
+}
+
+public class Dns01PropagationCheckerTests
+{
+    [Fact]
+    public async Task EnsureVisibleAsync_UsesExponentialBackoffUntilRecordAppears()
+    {
+        var resolver = new SequenceTxtRecordResolver(false, false, true);
+        var delays = new List<TimeSpan>();
+        var checker = CreateChecker(resolver, delays);
+
+        await checker.EnsureVisibleAsync("_acme-challenge.example.com", "expected-value");
+
+        Assert.Equal(3, resolver.LookupCount);
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)], delays);
+    }
+
+    [Fact]
+    public async Task EnsureVisibleAsync_WhenRecordNeverAppears_UsesSixChecksAndReportsPublicDns()
+    {
+        var resolver = new SequenceTxtRecordResolver(false);
+        var delays = new List<TimeSpan>();
+        var checker = CreateChecker(resolver, delays);
+
+        var exception = await Assert.ThrowsAsync<DnsTxtPropagationException>(
+            () => checker.EnsureVisibleAsync("_acme-challenge.example.com", "expected-value"));
+
+        Assert.Equal(6, resolver.LookupCount);
+        Assert.Equal(
+            [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(16)],
+            delays);
+        Assert.Contains("_acme-challenge.example.com", exception.Message);
+        Assert.Contains("public DNS", exception.Message);
+    }
+
+    [Fact]
+    public async Task EnsureVisibleAsync_WhenCanceledDuringBackoff_ThrowsCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var checker = new Dns01PropagationChecker(
+            new SequenceTxtRecordResolver(false),
+            NullLogger<Dns01PropagationChecker>.Instance,
+            (_, token) =>
+            {
+                cancellation.Cancel();
+                return Task.FromCanceled(token);
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => checker.EnsureVisibleAsync("_acme-challenge.example.com", "expected-value", cancellation.Token));
+    }
+
+    private static Dns01PropagationChecker CreateChecker(SequenceTxtRecordResolver resolver, List<TimeSpan> delays) =>
+        new(resolver, NullLogger<Dns01PropagationChecker>.Instance, (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        });
+
+    private sealed class SequenceTxtRecordResolver(params bool[] answers) : IDnsTxtRecordResolver
+    {
+        public int LookupCount { get; private set; }
+
+        public Task<bool> ContainsTxtRecordAsync(string recordName, string value, CancellationToken cancellationToken = default)
+        {
+            LookupCount++;
+            return Task.FromResult(answers[Math.Min(LookupCount - 1, answers.Length - 1)]);
+        }
+    }
+}
+
+public class CloudflareDnsTxtRecordResolverTests
+{
+    [Fact]
+    public async Task ContainsTxtRecordAsync_ParsesDnsOverHttpsTxtAnswer()
+    {
+        Uri? requestedUri = null;
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((request, _) =>
+        {
+            requestedUri = request.RequestUri;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"Answer":[{"type":16,"data":"\"expected-value\""}]}""", Encoding.UTF8, "application/dns-json"),
+            });
+        }));
+        var resolver = new CloudflareDnsTxtRecordResolver(httpClient);
+
+        var found = await resolver.ContainsTxtRecordAsync("_acme-challenge.example.com", "expected-value");
+
+        Assert.True(found);
+        Assert.Contains("type=TXT", requestedUri!.Query);
+    }
+
+    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> sendAsync)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            sendAsync(request, cancellationToken);
     }
 }
 

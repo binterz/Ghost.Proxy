@@ -290,6 +290,12 @@ h2 {
     color: var(--muted);
 }
 
+.history-error {
+    color: var(--danger);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 /* Buttons */
 button {
     background: var(--accent);

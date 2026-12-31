@@ -16,6 +16,9 @@ public static class CertificateServiceCollectionExtensions
 
         var options = configuration.GetSection(CertificateOptions.SectionName).Get<CertificateOptions>() ?? new CertificateOptions();
 
+        services.AddHttpClient<IDnsTxtRecordResolver, CloudflareDnsTxtRecordResolver>(client =>
+            client.Timeout = TimeSpan.FromSeconds(5));
+        services.AddTransient<Dns01PropagationChecker>();
         services.AddSingleton<ICertificateIssuer, CertesCertificateIssuer>();
         services.AddSingleton<ICertificateStore, FileCertificateStore>();
         services.AddSingleton<IHttp01ChallengeStore, InMemoryHttp01ChallengeStore>();

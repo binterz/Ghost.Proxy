@@ -111,6 +111,13 @@ yet; schema is managed with EF Core migrations applied at startup.
   exposed as `GET /_ghost/certificate-history` and `GET /_ghost/certificates/{id}/history`. Review
   certificate issues without external logs (Seq/console).
 
+### Fixed
+
+- DNS-01 issuance now waits for the expected TXT value to appear in public DNS before asking ACME
+  to validate, retries DNS-related invalid authorizations with fresh orders and exponential
+  backoff, and retains challenge TXT records until the retry sequence finishes. Expanded
+  certificate history now highlights the complete issuance failure diagnostic.
+
 ### Changed
 
 - **Schema is now managed with EF Core migrations** (replaces the `EnsureCreated` bootstrap): the

@@ -13,7 +13,9 @@ namespace Ghost.Proxy.Certificates.Issuance;
 
 public sealed class CertesCertificateIssuer : ICertificateIssuer
 {
+    private const int Dns01AuthorizationRetryCount = 5;
     private readonly IEnumerable<IAcmeChallengeHandler> _challengeHandlers;
+    private readonly Dns01PropagationChecker _dnsPropagationChecker;
     private readonly CertificateOptions _options;
     private readonly SettingsService _settings;
     private readonly ILogger<CertesCertificateIssuer> _logger;
@@ -25,11 +27,13 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
 
     public CertesCertificateIssuer(
         IEnumerable<IAcmeChallengeHandler> challengeHandlers,
+        Dns01PropagationChecker dnsPropagationChecker,
         IOptions<CertificateOptions> options,
         SettingsService settings,
         ILogger<CertesCertificateIssuer> logger)
     {
         _challengeHandlers = challengeHandlers;
+        _dnsPropagationChecker = dnsPropagationChecker;
         _options = options.Value;
         _settings = settings;
         _logger = logger;
@@ -40,6 +44,7 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         ArgumentException.ThrowIfNullOrWhiteSpace(hostname);
 
         await _gate.WaitAsync(cancellationToken);
+        var challengeInfos = new List<AcmeChallengeInfo>();
         try
         {
             var acmeSettings = await GetEffectiveAcmeSettingsAsync(cancellationToken);
@@ -47,18 +52,49 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
             var acme = CreateAcmeContext(directoryUri, GetOrCreateAccountKey());
             await EnsureAccountAsync(acme, directoryUri, acmeSettings, cancellationToken);
 
-            var order = await acme.NewOrder([hostname], null, null);
-            var authorizations = await order.Authorizations();
+            IOrderContext? order = null;
+            var retriesUsed = 0;
+            while (true)
+            {
+                order = await acme.NewOrder([hostname], null, null);
+                var authorizations = await order.Authorizations();
 
-            foreach (var authorization in authorizations)
-                await ValidateAuthorizationAsync(authorization, hostname, cancellationToken);
+                try
+                {
+                    foreach (var authorization in authorizations)
+                        await ValidateAuthorizationAsync(authorization, hostname, challengeInfos, cancellationToken);
 
+                    break;
+                }
+                catch (RetryableDns01AuthorizationException ex)
+                {
+                    if (retriesUsed >= Dns01AuthorizationRetryCount)
+                    {
+                        throw new InvalidOperationException(
+                            $"DNS-01 authorization for '{hostname}' failed after {retriesUsed + 1} ACME attempts. Last ACME diagnostic: {ex.Message}",
+                            ex);
+                    }
+
+                    var delay = TimeSpan.FromSeconds(1 << retriesUsed);
+                    _logger.LogWarning(
+                        ex,
+                        "DNS-01 authorization for '{Hostname}' failed on attempt {Attempt}; retrying with a new ACME order in {Delay} (up to {MaxAttempts} attempts).",
+                        hostname,
+                        retriesUsed + 1,
+                        delay,
+                        Dns01AuthorizationRetryCount + 1);
+                    retriesUsed++;
+                    await Task.Delay(delay, cancellationToken);
+                }
+            }
+
+            var completedOrder = order ?? throw new InvalidOperationException("ACME order was not created.");
             var certificateKey = KeyFactory.NewKey(KeyAlgorithm.ES256);
-            var csrBuilder = await order.CreateCsr(certificateKey);
+            var csrBuilder = await completedOrder.CreateCsr(certificateKey);
             csrBuilder.SubjectAlternativeNames = [hostname];
 
-            await order.Finalize(csrBuilder.Generate());
-            var chain = await WaitForOrderAsync(order, hostname, cancellationToken);
+            await completedOrder.Finalize(csrBuilder.Generate());
+            var chain = await WaitForOrderAsync(completedOrder, hostname, cancellationToken);
 
             var pfx = chain.ToPfx(certificateKey).Build(hostname, _options.Storage.PfxPassword);
 
@@ -72,7 +108,14 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         }
         finally
         {
-            _gate.Release();
+            try
+            {
+                await CleanupChallengesAsync(challengeInfos);
+            }
+            finally
+            {
+                _gate.Release();
+            }
         }
     }
 
@@ -171,6 +214,7 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
     private async Task ValidateAuthorizationAsync(
         IAuthorizationContext authorization,
         string hostname,
+        List<AcmeChallengeInfo> challengeInfos,
         CancellationToken cancellationToken)
     {
         var challenge = _options.Challenge.Type switch
@@ -184,23 +228,43 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
             ?? throw new InvalidOperationException($"No challenge handler registered for '{_options.Challenge.Type}'.");
 
         var challengeInfo = new AcmeChallengeInfo(hostname, challenge.Token, challenge.KeyAuthz);
+        challengeInfos.Add(challengeInfo);
 
         await handler.PrepareAsync(challengeInfo, cancellationToken);
-        try
+
+        if (_options.Challenge.Type == CertificateChallengeType.Dns01)
         {
-            await challenge.Validate();
-            await WaitForAuthorizationAsync(authorization, challenge, hostname, cancellationToken);
+            await _dnsPropagationChecker.EnsureVisibleAsync(
+                Dns01ChallengeHandler.RecordName(hostname),
+                Dns01ChallengeHandler.ComputeTxtValue(challenge.KeyAuthz),
+                cancellationToken);
         }
-        finally
+
+        await challenge.Validate();
+        await WaitForAuthorizationAsync(authorization, challenge, hostname, cancellationToken);
+    }
+
+    private async Task CleanupChallengesAsync(IReadOnlyCollection<AcmeChallengeInfo> challengeInfos)
+    {
+        if (challengeInfos.Count == 0)
+            return;
+
+        var handler = _challengeHandlers.FirstOrDefault(h => h.ChallengeType == _options.Challenge.Type);
+        if (handler is null)
         {
-            // A stale challenge record must not fail an issuance that already validated.
+            _logger.LogWarning("No challenge handler is available to clean up {ChallengeType} records.", _options.Challenge.Type);
+            return;
+        }
+
+        foreach (var challengeInfo in challengeInfos)
+        {
             try
             {
-                await handler.CleanupAsync(challengeInfo, cancellationToken);
+                await handler.CleanupAsync(challengeInfo, CancellationToken.None);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Failed to clean up the {ChallengeType} challenge for '{Hostname}'.", _options.Challenge.Type, hostname);
+                _logger.LogWarning(ex, "Failed to clean up the {ChallengeType} challenge for '{Hostname}'.", _options.Challenge.Type, challengeInfo.Hostname);
             }
         }
     }
@@ -230,8 +294,14 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
                 case AuthorizationStatus.Revoked:
                 case AuthorizationStatus.Deactivated:
                 case AuthorizationStatus.Expired:
-                    throw new InvalidOperationException(
-                        $"Authorization for '{hostname}' reached terminal status '{current.Status}'{await DescribeChallengeErrorAsync(challenge)}");
+                    var detail = await DescribeChallengeErrorAsync(challenge);
+                    var message = $"Authorization for '{hostname}' reached terminal status '{current.Status}'{detail}";
+                    if (IsRetryableDns01AuthorizationError(_options.Challenge.Type, current.Status, detail))
+                    {
+                        throw new RetryableDns01AuthorizationException(message);
+                    }
+
+                    throw new InvalidOperationException(message);
             }
 
             if (DateTimeOffset.UtcNow >= deadline)
@@ -262,6 +332,17 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
         }
     }
 
+    internal static bool IsRetryableDns01AuthorizationError(
+        CertificateChallengeType challengeType,
+        AuthorizationStatus? status,
+        string detail) =>
+        challengeType == CertificateChallengeType.Dns01 &&
+        status == AuthorizationStatus.Invalid &&
+        (detail.Contains("DNS", StringComparison.OrdinalIgnoreCase) ||
+         detail.Contains("TXT", StringComparison.OrdinalIgnoreCase) ||
+         detail.Contains("NXDOMAIN", StringComparison.OrdinalIgnoreCase) ||
+         detail.Contains("SERVFAIL", StringComparison.OrdinalIgnoreCase));
+
     private async Task<CertificateChain> WaitForOrderAsync(IOrderContext order, string hostname, CancellationToken cancellationToken)
     {
         if (order is not IResourceContext<Order> resource)
@@ -291,4 +372,6 @@ public sealed class CertesCertificateIssuer : ICertificateIssuer
     }
 
     private sealed record EffectiveAcmeSettings(AcmeServer Server, string? DirectoryUrl, string? ContactEmail);
+
+    private sealed class RetryableDns01AuthorizationException(string message) : InvalidOperationException(message);
 }

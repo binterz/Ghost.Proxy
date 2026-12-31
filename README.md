@@ -403,6 +403,13 @@ needs to reach its API), but its zone must additionally be delegated to internet
 servers — otherwise validation fails with `No TXT record found` even though the record write
 succeeds. Quick check — add any TXT record to the zone, then resolve it publicly:
 
+Before submitting a DNS-01 challenge to ACME, Ghost.Proxy checks the expected TXT value through
+Cloudflare's public DNS-over-HTTPS resolver up to six times with exponential backoff (1–16 seconds).
+If ACME still reports a DNS/TXT-related invalid authorization, issuance retries with a fresh order
+up to five times, also with exponential backoff. Challenge TXT values stay published across those
+retries and are removed after issuance finishes or all retries fail. The final CA diagnostic is
+recorded in certificate history and is highlighted in the expanded history on `/certificates`.
+
 ```bash
 dig +short TXT <record-name> @8.8.8.8    # empty / NXDOMAIN ⇒ not publicly visible
 ```

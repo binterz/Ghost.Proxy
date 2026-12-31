@@ -78,7 +78,13 @@ else
                                             <tr>
                                                 <td class="history-time">@entry.Timestamp.ToString("yyyy-MM-dd HH:mm:ss")</td>
                                                 <td><span class="@EventTypeBadgeClass(entry.EventType)">@EventTypeLabel(entry.EventType)</span></td>
-                                                <td class="muted">@entry.Message</td>
+                                                <td class="history-message @(entry.EventType == CertificateEventType.Failed ? "history-error" : "")" title="@entry.Message">
+                                                    @if (entry.EventType == CertificateEventType.Failed)
+                                                    {
+                                                        <strong>Issuance failure:</strong><br />
+                                                    }
+                                                    @entry.Message
+                                                </td>
                                             </tr>
                                         }
                                     </tbody>

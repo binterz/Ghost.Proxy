@@ -100,6 +100,10 @@ you finish or discover work.
       (processing / issued / failed); new `/certificate-history` UI page + expandable History rows
       on `/certificates`; API `GET /_ghost/certificate-history` +
       `GET /_ghost/certificates/{id}/history`. 7 new tests (114 total). Build + tests + format green.
+- [x] **DNS-01 propagation retries:** verify the expected TXT record through public DNS before ACME
+      validation; retry DNS/TXT-related invalid authorizations with fresh orders and exponential
+      backoff while retaining all challenge values, then clean them up after completion/failure.
+      Expanded certificate history emphasizes the full failure diagnostic.
 
 ## Next
 
